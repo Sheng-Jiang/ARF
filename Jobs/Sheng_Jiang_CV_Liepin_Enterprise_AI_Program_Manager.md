@@ -8,7 +8,7 @@
 **联系电话：** +86 186 0002 3581  
 **电子邮箱：** sheng.beijing@gmail.com  
 **线上项目实证 (可直接访问验证)：**  
-👉 **企业级 AI 智库平台与模型评测工作台：** [https://stock.thekingfilter.com/IDC_MarketScape](https://stock.thekingfilter.com/IDC_MarketScape)  
+👉 **ARF 跨境企业级 AI 量化智库与模型评测平台：** [https://stock.thekingfilter.com](https://stock.thekingfilter.com)  
 👉 **跨国监管合规与数据出境运营底座：** [https://ciso.thekingfilter.com/ui/jpmc-cockpit](https://ciso.thekingfilter.com/ui/jpmc-cockpit)  
 
 ---
@@ -36,14 +36,14 @@
 
 ## 🚀 重点项目经验
 
-### 1. ARF & IDC Quanta 企业级 AI 平台与分析师研报工作台
+### 1. ARF (AI Relevance Factor) 跨境企业级 AI 量化智库与评测平台
 **项目职务：** 首席架构师 & 交付负责人 *(2026)*  
-**线上验证：** [https://stock.thekingfilter.com/IDC_MarketScape](https://stock.thekingfilter.com/IDC_MarketScape)  
+**线上验证：** [https://stock.thekingfilter.com](https://stock.thekingfilter.com)  
 **项目背景：** 针对全球与中国 73 家 AI 产业链核心厂商，构建覆盖“芯片-算力-云平台-大模型-应用”的企业级量化智库平台与分析师工作台。
 - **混合云隔离部署：** 搭建跨境外混合云架构，将全球数据层托管于 GCP 亚太区，国内网络数据代理与爬虫链路隔离于腾讯云北京机房，彻底解决跨境网络延迟与主权合规要求。
 - **大模型并行评测体系：** 构建多模型并行调用与客观量化门禁（G1 数据完整性、G2 资本回报门槛、G3 泡沫熔断机制、G4 供应链一致性门禁），将 DeepSeek、通义千问等国内大模型与全球模型输出结果进行自动化对齐与质量打分。
 - **零数据外溢架构设计：** 核心估值算法与底层敏感财务数据完全驻留在本地 DuckDB/Python 安全计算沙箱内，传递至大模型服务商的仅包含脱敏后的 Prompt 指令，切实保护核心数据资产。
-- **交付成果：** 顺利上线 5 大分析师核心工作台模块（MarketScape 竞争矩阵、厂商穿透调研、供应链 Leontief 瓶颈压力沙盘、全球 AI 支出指南、分析师研报起草台），获得机构级决策采信。
+- **交付成果：** 顺利上线 5 大核心量化与决策模块（中美双价值链估值与暴露度榜单、泡沫温度计与隐含增长追踪、供应链 Leontief 瓶颈压力沙盘、AI 投资雷达与智能选股器、一键研报与 AI CIO 决策台），实现端到端生产级运行。
 
 ### 2. 外资在华机构跨国云架构合规与监管申报底座 (Cross-Border Compliance Platform)
 **项目职务：** 独立架构评估与合规体系负责人 *(2024 – 2026)*  

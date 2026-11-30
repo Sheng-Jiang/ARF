@@ -5,7 +5,7 @@
 **Contact:** +86 186 0002 3581 | sheng.beijing@gmail.com  
 **Availability:** Immediate | **Engagement:** 1-Year Contract (Open to hire-at-the-end conversion)  
 **Live Production Demonstration Platforms:**  
-- **Enterprise AI Platform & Model Evaluation Desk:** [https://stock.thekingfilter.com/IDC_MarketScape](https://stock.thekingfilter.com/IDC_MarketScape)  
+- **ARF Enterprise AI Intelligence & Model Evaluation Platform:** [https://stock.thekingfilter.com](https://stock.thekingfilter.com)  
 - **Cross-Border Regulatory Compliance & Audit Cockpit:** [https://ciso.thekingfilter.com/ui/jpmc-cockpit](https://ciso.thekingfilter.com/ui/jpmc-cockpit)  
 
 ---
@@ -41,13 +41,13 @@ Specifically positioned to take immediate, day-one ownership of IDC's **Enterpri
 
 ## HIGHLIGHTED ENTERPRISE PLATFORM & PROGRAM DELIVERIES
 
-### ARF & The IDC Quanta™ Enterprise AI Platform & Analyst Research Desk
-*Chief Architect & Program Delivery Lead | Live: [stock.thekingfilter.com/IDC_MarketScape](https://stock.thekingfilter.com/IDC_MarketScape) | 2024 – 2026*
+### ARF (AI Relevance Factor) — Cross-Border Enterprise AI Intelligence & Evaluation Platform
+*Chief Architect & Program Delivery Lead | Live: [stock.thekingfilter.com](https://stock.thekingfilter.com) | 2024 – 2026*
 - **End-to-End Phased Delivery:** Spearheaded the multi-phase deployment of an enterprise AI market intelligence and evaluation platform tracking 73 leading global and domestic AI technology vendors across Jensen Huang's 5-layer stack.
 - **Hybrid Cloud Isolation & Key Management:** Designed and deployed a cross-border hybrid infrastructure: global computing and data lakes provisioned on Google Cloud Platform (asia-east1), while mainland China data scraping, proxy routing, and domestic market ingestion run in an isolated Tencent Cloud Beijing environment. Master API keys and encryption tokens are securely maintained in Western Secret Manager with stringent VPC egress controls.
 - **Parallel China-Approved Model Evaluation Harness:** Designed deterministic, multi-gate evaluation suites benchmarking China-approved models (DeepSeek-V3, Qwen-2.5) against objective quality thresholds across four validation gates (Data Completeness, Financial Quality Hurdle, Valuation Froth Breakers, and Supply-Chain Coherence).
 - **Zero-Leakage Architecture:** Engineered a non-intrusive data adapter ensuring sensitive financial models and customer datasets reside strictly inside local DuckDB/Python secure sandboxes, sending only anonymized, context-minimized prompts to third-party model providers without modifying upstream core codebases.
-- **Production Capability Modules:** Successfully delivered 5 core operational modules: IDC MarketScape™ Quantitative Matrix, Vendor Deep-Dive Radar, Leontief Supply-Chain Scenario Sandbox, Worldwide AI Spending Guide, and Automated Analyst Briefing Studio.
+- **Production Capability Modules:** Successfully delivered 5 core operational modules: Dual-Leg AI Valuation & Exposure Leaderboard, Bubble Thermometer & Implied-Growth Tracker, Leontief Supply-Chain Scenario Sandbox, AI Opportunity Radar & Multi-Factor Screener, and Automated 1-Click Research Note & AI CIO Executive Desk.
 
 ### Cross-Border Financial Regulatory Compliance & Cloud Infrastructure Cockpit
 *Independent Architecture Lead & Regulatory Program Lead | Live: [ciso.thekingfilter.com/ui/jpmc-cockpit](https://ciso.thekingfilter.com/ui/jpmc-cockpit) | 2024 – 2026*
