@@ -33,4 +33,5 @@ htmlcov/
 
 # Graphic files
 *.png
+!docs/wechat/images/*.png
 
