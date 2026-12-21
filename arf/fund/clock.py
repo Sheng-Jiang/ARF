@@ -195,6 +195,10 @@ class Marked:
     times: dict[str, str] | None = None
 
 
+class MissingPriceError(ValueError):
+    """Raised when a requested session has no bar or live quote."""
+
+
 class Clock(Protocol):
     def is_complete(self, session: str) -> bool:
         """May the engine look at *session* yet?"""
@@ -285,7 +289,7 @@ class BarClock:
         at = [bar for key, bar in bars if key == session]
         if at:
             return at[0].open
-        raise ValueError(
+        raise MissingPriceError(
             f"{ticker}: no minute bar at or before {session}; cannot value the book or execute"
         )
 
@@ -343,14 +347,18 @@ class LiveClock:
         if session != self._session:
             self._session, self._prints = session, {}
         missing = sorted(set(tickers) - set(self._prints))
+        no_quote: list[str] = []
         if missing:
             with ThreadPoolExecutor(max_workers=min(8, len(missing))) as pool:
                 for ticker, snapshot in zip(
                     missing, pool.map(self._data.get_snapshot, missing), strict=True
                 ):
                     if snapshot is None:
-                        raise ValueError(f"{ticker}: no quote; cannot value the book or execute")
-                    self._prints[ticker] = snapshot
+                        no_quote.append(ticker)
+                    else:
+                        self._prints[ticker] = snapshot
+        if no_quote:
+            raise MissingPriceError(f"{no_quote[0]}: no quote; cannot value the book or execute")
         return {t: self._prints[t] for t in tickers}
 
     def marks(self, tickers: list[str], session: str) -> Marked:

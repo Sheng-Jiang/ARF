@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import ClassVar, Literal, TypeAlias, cast
@@ -17,10 +18,38 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from arf.fund.clock import is_intraday, session_date
+from arf.fund.clock import bar_time, is_intraday, session_date
 from arf.fund.models import PriceClient, Signal
 
 logger = logging.getLogger(__name__)
+
+
+def _filter_timestamp_cutoff(
+    df: pd.DataFrame,
+    col: str,
+    date: str,
+    as_of: pd.Timestamp,
+    *,
+    intraday: bool,
+) -> pd.DataFrame:
+    """Filter naive-UTC audit timestamps against a daily EOD or NY bar cutoff."""
+    if col not in df.columns:
+        return df
+    ts = pd.to_datetime(df[col], errors="coerce")
+    if ts.dt.tz is not None:
+        ts = ts.dt.tz_convert("UTC").dt.tz_localize(None)
+    if intraday:
+        cutoff = pd.Timestamp(bar_time(date)).tz_convert("UTC").tz_localize(None)
+    else:
+        cutoff = as_of + pd.Timedelta(days=1)
+    return df[ts.isna() | (ts <= cutoff)]
+
+
+def _version_sort_key(value: object) -> tuple[int, ...]:
+    """Natural numeric tuple key for version strings (e.g. 'v10.0' > 'v2.0')."""
+    if pd.isna(value):
+        return ()
+    return tuple(int(part) for part in re.findall(r"\d+", str(value)))
 
 # Default location for the ARF DuckDB database. Override with ARF_DB_PATH so
 # the models work outside one developer's machine and inside the webapp image.
@@ -164,12 +193,9 @@ class ARFModel(QuantModel):
             visible = self._df[self._df["as_of_date"] < cutoff_day]
         else:
             visible = self._df[self._df["as_of_date"] <= as_of]
-        if "fetched_at" in visible.columns:
-            fetched = pd.to_datetime(visible["fetched_at"], errors="coerce")
-            if fetched.dt.tz is not None:
-                fetched = fetched.dt.tz_localize(None)
-            cutoff = as_of if intraday else as_of + pd.Timedelta(days=1)
-            visible = visible[fetched.isna() | (fetched <= cutoff)]
+        visible = _filter_timestamp_cutoff(
+            visible, "fetched_at", date, as_of, intraday=intraday
+        )
         matches = visible[visible["ticker"] == ticker_clean]
         sort_cols = ["as_of_date"] + (["revision"] if "revision" in matches.columns else [])
         matches = matches.sort_values(sort_cols, ascending=False)
@@ -351,12 +377,9 @@ class ARFForecastModel(QuantModel):
             visible = self._df[self._df["as_of_date"] < cutoff_day]
         else:
             visible = self._df[self._df["as_of_date"] <= as_of]
-        if "created_at" in visible.columns:
-            created = pd.to_datetime(visible["created_at"], errors="coerce")
-            if created.dt.tz is not None:
-                created = created.dt.tz_localize(None)
-            cutoff = as_of if intraday else as_of + pd.Timedelta(days=1)
-            visible = visible[created.isna() | (created <= cutoff)]
+        visible = _filter_timestamp_cutoff(
+            visible, "created_at", date, as_of, intraday=intraday
+        )
         matches = visible[visible["ticker"] == ticker_clean]
         if "horizon_days" in matches.columns:
             matches = matches[matches["horizon_days"] == self._target_horizon_days]
@@ -373,7 +396,8 @@ class ARFForecastModel(QuantModel):
         if "created_at" in matches.columns:
             sort_cols.append("created_at")
         if "model_version" in matches.columns:
-            sort_cols.append("model_version")
+            matches = matches.assign(_version_key=matches["model_version"].map(_version_sort_key))
+            sort_cols.append("_version_key")
         matches = matches.sort_values(sort_cols, ascending=False, na_position="last")
         row = matches.iloc[0]
         forecast_date = row["as_of_date"].strftime("%Y-%m-%d")

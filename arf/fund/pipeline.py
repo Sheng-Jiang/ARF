@@ -21,7 +21,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from arf.fund.broker import Broker
-from arf.fund.clock import Clock, clock_for, execution_policy, is_intraday
+from arf.fund.clock import Clock, MissingPriceError, clock_for, execution_policy, is_intraday
 from arf.fund.models import Fill, Order, Position, PriceClient, Signal
 from arf.fund.portfolio import WEIGHT_TOLERANCE, FlatReason, blend_signals, validate_targets
 from arf.fund.risk import ClampEvent, apply_limits
@@ -305,22 +305,21 @@ def _mark_intraday_prices(
     as_of: str,
     clock: Clock,
 ) -> tuple[dict[str, float], list[TickerSkip]]:
-    """Mark each ticker at the intraday session cutoff via *clock*."""
+    """Mark tickers at the intraday session cutoff, batching when all exist."""
+    if not tickers:
+        return {}, []
+    try:
+        return dict(clock.marks(tickers, as_of).prices), []
+    except MissingPriceError:
+        pass
+
     marks: dict[str, float] = {}
     skipped: list[TickerSkip] = []
-
     for ticker in tickers:
         try:
-            price = clock.marks([ticker], as_of).prices[ticker]
-        except ValueError as exc:
+            marks[ticker] = clock.marks([ticker], as_of).prices[ticker]
+        except MissingPriceError as exc:
             skipped.append(TickerSkip(ticker=ticker, reason=str(exc)))
-            continue
-        if not isfinite(price) or price <= 0:
-            raise ValueError(
-                f"{ticker}: intraday mark at {as_of} must be finite and positive"
-            )
-        marks[ticker] = price
-
     return marks, skipped
 
 

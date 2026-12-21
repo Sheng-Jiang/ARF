@@ -29,7 +29,7 @@ from arf.fund import (
     score,
 )
 from arf.fund.backtest import replay_grid
-from arf.fund.clock import BarClock, DailyClock
+from arf.fund.clock import BarClock, DailyClock, LiveClock
 from arf.fund.pipeline import assess_fund
 
 
@@ -437,7 +437,7 @@ class TestARFModel:
                 "ticker": "NVDA",
                 "as_of_date": "2026-05-31",
                 "revision": 1,
-                "fetched_at": "2026-05-31 20:00:00",
+                "fetched_at": "2026-06-01 13:00:00",  # 09:00 EDT (naive UTC)
                 "leg": "US",
                 "arf": 55.0,
                 "decile": 5,
@@ -452,7 +452,7 @@ class TestARFModel:
                 "ticker": "NVDA",
                 "as_of_date": "2026-05-31",
                 "revision": 2,
-                "fetched_at": "2026-06-01 12:00:00",
+                "fetched_at": "2026-06-01 16:00:00",  # 12:00 EDT (naive UTC)
                 "leg": "US",
                 "arf": 55.0,
                 "decile": 5,
@@ -467,7 +467,7 @@ class TestARFModel:
                 "ticker": "NVDA",
                 "as_of_date": "2026-06-01",
                 "revision": 1,
-                "fetched_at": "2026-06-01 08:00:00",
+                "fetched_at": "2026-06-01 12:00:00",  # 08:00 EDT (naive UTC), same-day EOD
                 "leg": "US",
                 "arf": 55.0,
                 "decile": 5,
@@ -480,12 +480,12 @@ class TestARFModel:
             },
         ])
         model = ARFModel(snapshots_df=frame)
-        # At 09:30 on 2026-06-01, neither the same-day EOD snapshot nor the 12:00 revision is visible.
+        # 09:30 EDT = 13:30 UTC: rev 1 (13:00 UTC) IS visible; rev 2 (16:00 UTC) and same-day EOD are not.
         early = model.predict("NVDA", "2026-06-01T09:30:00", _DummyPriceClient())
         assert early.metadata["snapshot_date"] == "2026-05-31"
         assert early.components["e_score"] == 80.0
 
-        # At 12:30 on 2026-06-01, revision 2 of the prior-day snapshot is visible, still not 2026-06-01 EOD.
+        # 12:30 EDT = 16:30 UTC: rev 2 (16:00 UTC) is visible, still not 2026-06-01 EOD.
         later = model.predict("NVDA", "2026-06-01T12:30:00", _DummyPriceClient())
         assert later.metadata["snapshot_date"] == "2026-05-31"
         assert later.components["e_score"] == 20.0
@@ -637,6 +637,43 @@ class TestARFForecastModel:
         assert "fair_value_p90" not in sig.components
         assert "chip_concentration_ratio" not in sig.components
 
+    def test_model_version_sorts_numerically(self):
+        frame = pd.DataFrame([
+            {
+                "ticker": "NVDA",
+                "as_of_date": "2026-06-01",
+                "horizon_days": 90,
+                "predicted_rev_growth": 0.40,
+                "expected_beat_pct": 0.15,
+                "eps_surprise_prob": 0.80,
+                "revision_velocity_14d": 0.05,
+                "fair_value_p50": 150.0,
+                "expected_return_p50": 0.20,
+                "regime_breakout_prob": 0.75,
+                "model_version": "v2.0",
+                "created_at": "2026-06-01 20:00:00",
+            },
+            {
+                "ticker": "NVDA",
+                "as_of_date": "2026-06-01",
+                "horizon_days": 90,
+                "predicted_rev_growth": 0.50,
+                "expected_beat_pct": 0.25,
+                "eps_surprise_prob": 0.90,
+                "revision_velocity_14d": 0.08,
+                "fair_value_p50": 180.0,
+                "expected_return_p50": 0.30,
+                "regime_breakout_prob": 0.85,
+                "model_version": "v10.0",
+                "created_at": "2026-06-01 20:00:00",
+            },
+        ])
+        sig = ARFForecastModel(forecasts_df=frame).predict(
+            "NVDA", "2026-06-15", _DummyPriceClient()
+        )
+        assert sig.metadata["model_version"] == "v10.0"
+        assert sig.components["fair_value_p50"] == 180.0
+
     def test_intraday_excludes_same_day_forecast(self):
         frame = pd.DataFrame([
             {
@@ -651,7 +688,7 @@ class TestARFForecastModel:
                 "expected_return_p50": 0.15,
                 "regime_breakout_prob": 0.65,
                 "model_version": "v1.0",
-                "created_at": "2026-05-31 21:00:00",
+                "created_at": "2026-06-01 13:00:00",  # 09:00 EDT (naive UTC)
             },
             {
                 "ticker": "NVDA",
@@ -665,7 +702,7 @@ class TestARFForecastModel:
                 "expected_return_p50": 0.40,
                 "regime_breakout_prob": 0.90,
                 "model_version": "v1.0",
-                "created_at": "2026-06-01 08:00:00",
+                "created_at": "2026-06-01 12:00:00",  # 08:00 EDT (naive UTC), same-day
             },
         ])
         sig = ARFForecastModel(forecasts_df=frame).predict(
@@ -1081,3 +1118,75 @@ class TestPipelineAndReplayGrid:
             assert f"backtested on {effective} bars" in cadence
         else:
             assert "backtested on" not in cadence
+
+    def test_assess_fund_intraday_batches_live_clock_and_skips_missing(
+        self, sample_snapshots_df: pd.DataFrame
+    ):
+        class _CountingLiveClient:
+            def __init__(self) -> None:
+                self.snapshot_calls: dict[str, int] = {}
+
+            def get_prices(
+                self,
+                ticker: str,
+                start_date: str,
+                end_date: str,
+                interval: str = "day",
+                interval_multiplier: int = 1,
+                **kwargs: object,
+            ) -> list[Price]:
+                return []
+
+            def get_snapshot(self, ticker: str) -> PriceSnapshot | None:
+                self.snapshot_calls[ticker] = self.snapshot_calls.get(ticker, 0) + 1
+                if ticker == "MISSING":
+                    return None
+                return PriceSnapshot(
+                    ticker=ticker,
+                    price=120.0 if ticker == "NVDA" else 420.0,
+                    time="2026-06-01T13:30:00Z",
+                )
+
+        client = _CountingLiveClient()
+        fund = _minimal_fund(sample_snapshots_df, rebalance="minute", interval=5.0)
+        clock = LiveClock(client, 300, fund.spec.window)
+        decision = assess_fund(
+            fund, "2026-06-01T09:30:00", client, ["NVDA", "MSFT", "MISSING"], clock=clock
+        )
+        assert decision.marks == {"NVDA": 120.0, "MSFT": 420.0}
+        assert [s.ticker for s in decision.skipped] == ["MISSING"]
+        # Valid tickers were cached during the initial batch observe() call and never re-fetched.
+        assert client.snapshot_calls["NVDA"] == 1
+        assert client.snapshot_calls["MSFT"] == 1
+
+    def test_assess_fund_intraday_raises_on_nonpositive_price(
+        self, sample_snapshots_df: pd.DataFrame
+    ):
+        class _ZeroPriceClient(_IntradayStubClient):
+            def get_prices(
+                self,
+                ticker: str,
+                start_date: str,
+                end_date: str,
+                interval: str = "day",
+                interval_multiplier: int = 1,
+                **kwargs: object,
+            ) -> list[Price]:
+                if interval == "minute":
+                    return [
+                        Price(
+                            open=0.0,
+                            high=0.0,
+                            low=0.0,
+                            close=0.0,
+                            volume=100,
+                            time="2026-06-01T09:30:00-04:00",
+                        )
+                    ]
+                return []
+
+        client = _ZeroPriceClient()
+        fund = _minimal_fund(sample_snapshots_df, rebalance="minute", interval=5.0)
+        clock = BarClock(client, 300, fund.spec.window)
+        with pytest.raises(ValueError, match="finite and positive"):
+            assess_fund(fund, "2026-06-01T09:30:00", client, ["NVDA"], clock=clock)
