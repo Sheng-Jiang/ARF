@@ -243,7 +243,7 @@ def build_cockpit(
             mark = decision.marks.get(ticker) or last.marks.get(ticker)
             if not mark:
                 continue
-            target = round(weight * last.nav / mark)
+            target = int(weight * last.nav / mark)
             delta = target - last.positions.get(ticker, 0)
             if delta == 0:
                 continue

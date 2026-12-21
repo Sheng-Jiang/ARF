@@ -195,12 +195,12 @@ def replay_grid(
     """Return sessions, clock, cadence label, and periods per year."""
     if not spec.is_intraday:
         return days, DailyClock(data), spec.rebalance, 252
-    seconds = max(BACKTEST_FLOOR_SECONDS, round(spec.interval_seconds / 60) * 60)
+    seconds = max(BACKTEST_FLOOR_SECONDS, (spec.interval_seconds // 60) * 60)
     sessions = [bar for day in days for bar in bar_grid(day, seconds, spec.window)]
     cadence = f"every {format_interval(seconds)} · {spec.window.label}"
     if seconds != spec.interval_seconds:
         cadence += (
-            f" (mandate: {spec.cadence_label}; backtested at the 1-minute bars history has)"
+            f" (mandate: {spec.cadence_label}; backtested on {format_interval(seconds)} bars)"
         )
     return (
         sessions,

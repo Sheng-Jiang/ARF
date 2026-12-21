@@ -8,7 +8,6 @@ zero `langchain*` imports).
 from __future__ import annotations
 
 import logging
-import math
 import os
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -18,6 +17,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from arf.fund.clock import is_intraday, session_date
 from arf.fund.models import PriceClient, Signal
 
 logger = logging.getLogger(__name__)
@@ -154,14 +154,21 @@ class ARFModel(QuantModel):
 
         ticker_clean = ticker.strip().upper()
         as_of = pd.to_datetime(date)
+        intraday = is_intraday(date)
 
-        # Strict point-in-time: only snapshots for a date on or before `date`,
-        # and — when the frame carries revision metadata — only the revision
-        # that had actually been fetched by then.
-        visible = self._df[self._df["as_of_date"] <= as_of]
+        # Strict point-in-time: for daily dates allow same-day snapshots and
+        # revisions fetched through end of day; for intraday bars only allow
+        # strictly prior-day snapshots and revisions fetched by the bar time.
+        if intraday:
+            cutoff_day = pd.Timestamp(session_date(date))
+            visible = self._df[self._df["as_of_date"] < cutoff_day]
+        else:
+            visible = self._df[self._df["as_of_date"] <= as_of]
         if "fetched_at" in visible.columns:
             fetched = pd.to_datetime(visible["fetched_at"], errors="coerce")
-            cutoff = as_of + pd.Timedelta(days=1)
+            if fetched.dt.tz is not None:
+                fetched = fetched.dt.tz_localize(None)
+            cutoff = as_of if intraday else as_of + pd.Timedelta(days=1)
             visible = visible[fetched.isna() | (fetched <= cutoff)]
         matches = visible[visible["ticker"] == ticker_clean]
         sort_cols = ["as_of_date"] + (["revision"] if "revision" in matches.columns else [])
@@ -310,8 +317,10 @@ class ARFForecastModel(QuantModel):
         db_path: str | Path | None = None,
         forecasts_df: pd.DataFrame | None = None,
         target_horizon_days: int = 90,
+        model_version: str | None = None,
     ) -> None:
         self._target_horizon_days = target_horizon_days
+        self._model_version = model_version
 
         if forecasts_df is not None:
             self._df = forecasts_df.copy()
@@ -321,6 +330,8 @@ class ARFForecastModel(QuantModel):
 
         if not self._df.empty:
             self._df["as_of_date"] = pd.to_datetime(self._df["as_of_date"])
+            if "created_at" in self._df.columns:
+                self._df["created_at"] = pd.to_datetime(self._df["created_at"], errors="coerce")
 
     @property
     def name(self) -> str:
@@ -333,9 +344,24 @@ class ARFForecastModel(QuantModel):
 
         ticker_clean = ticker.strip().upper()
         as_of = pd.to_datetime(date)
+        intraday = is_intraday(date)
 
-        visible = self._df[self._df["as_of_date"] <= as_of]
+        if intraday:
+            cutoff_day = pd.Timestamp(session_date(date))
+            visible = self._df[self._df["as_of_date"] < cutoff_day]
+        else:
+            visible = self._df[self._df["as_of_date"] <= as_of]
+        if "created_at" in visible.columns:
+            created = pd.to_datetime(visible["created_at"], errors="coerce")
+            if created.dt.tz is not None:
+                created = created.dt.tz_localize(None)
+            cutoff = as_of if intraday else as_of + pd.Timedelta(days=1)
+            visible = visible[created.isna() | (created <= cutoff)]
         matches = visible[visible["ticker"] == ticker_clean]
+        if "horizon_days" in matches.columns:
+            matches = matches[matches["horizon_days"] == self._target_horizon_days]
+        if self._model_version is not None and "model_version" in matches.columns:
+            matches = matches[matches["model_version"] == self._model_version]
         if matches.empty:
             return self._abstain(
                 ticker,
@@ -343,7 +369,12 @@ class ARFForecastModel(QuantModel):
                 f"{ticker_clean} has no ARF forecast on or before {date}",
             )
 
-        matches = matches.sort_values("as_of_date", ascending=False)
+        sort_cols = ["as_of_date"]
+        if "created_at" in matches.columns:
+            sort_cols.append("created_at")
+        if "model_version" in matches.columns:
+            sort_cols.append("model_version")
+        matches = matches.sort_values(sort_cols, ascending=False, na_position="last")
         row = matches.iloc[0]
         forecast_date = row["as_of_date"].strftime("%Y-%m-%d")
 
@@ -384,10 +415,10 @@ class ARFForecastModel(QuantModel):
         bias = "Bullish" if conviction > 0.15 else ("Bearish" if conviction < -0.15 else "Neutral")
         beat_str = (
             f"Expected Rev Beat {expected_beat_val:+.1%}"
-            if expected_beat is not None
+            if pd.notna(expected_beat)
             else f"Pred Growth {pred_rev_growth:.1%}"
         )
-        p50_str = f", P50 Target Upside {exp_ret_val:+.1%}" if p50 is not None else ""
+        p50_str = f", P50 Target Upside {exp_ret_val:+.1%}" if pd.notna(p50) else ""
         breakout_str = f", Breakout Prob {breakout_prob:.0%}"
         reasoning = (
             f"ARF Barometer {bias} ({conviction:+.2f}): {beat_str}, "
@@ -405,13 +436,13 @@ class ARFForecastModel(QuantModel):
         }
         if cons_growth_val is not None:
             components["consensus_rev_growth"] = round(cons_growth_val, 4)
-        if p10 is not None and not math.isnan(p10):
+        if pd.notna(p10):
             components["fair_value_p10"] = round(float(p10), 2)
-        if p50 is not None and not math.isnan(p50):
+        if pd.notna(p50):
             components["fair_value_p50"] = round(float(p50), 2)
-        if p90 is not None and not math.isnan(p90):
+        if pd.notna(p90):
             components["fair_value_p90"] = round(float(p90), 2)
-        if chip_conc is not None and not math.isnan(chip_conc):
+        if pd.notna(chip_conc):
             components["chip_concentration_ratio"] = round(float(chip_conc), 4)
 
         return Signal(

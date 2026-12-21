@@ -159,10 +159,13 @@ def assess_fund(
     """Construct validated target weights using only the assessment cutoff."""
     clock = clock or clock_for(fund.spec, data_client)
     if not clock.is_complete(as_of):
-        raise ValueError(f"assessment {as_of} requires incomplete data")
+        raise ValueError(f"assessment {as_of} requires complete data")
     spec = fund.spec.model_copy(deep=True)
     universe = normalize_universe(universe)
-    marks, skipped = _mark_prices(universe, clock.session_date(as_of), data_client)
+    if is_intraday(as_of):
+        marks, skipped = _mark_intraday_prices(universe, as_of, clock)
+    else:
+        marks, skipped = _mark_prices(universe, clock.session_date(as_of), data_client)
 
     tradeable = [t for t in universe if t in marks]
 
@@ -295,6 +298,30 @@ def execute_decision(
 def mark_lookback_start(as_of: str) -> str:
     """The first date a mark for *as_of* may come from."""
     return (_date.fromisoformat(as_of) - timedelta(days=_MARK_LOOKBACK_DAYS)).isoformat()
+
+
+def _mark_intraday_prices(
+    tickers: list[str],
+    as_of: str,
+    clock: Clock,
+) -> tuple[dict[str, float], list[TickerSkip]]:
+    """Mark each ticker at the intraday session cutoff via *clock*."""
+    marks: dict[str, float] = {}
+    skipped: list[TickerSkip] = []
+
+    for ticker in tickers:
+        try:
+            price = clock.marks([ticker], as_of).prices[ticker]
+        except ValueError as exc:
+            skipped.append(TickerSkip(ticker=ticker, reason=str(exc)))
+            continue
+        if not isfinite(price) or price <= 0:
+            raise ValueError(
+                f"{ticker}: intraday mark at {as_of} must be finite and positive"
+            )
+        marks[ticker] = price
+
+    return marks, skipped
 
 
 def _mark_prices(

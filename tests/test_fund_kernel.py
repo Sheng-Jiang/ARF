@@ -14,7 +14,9 @@ from arf.fund import (
     AlphaModel,
     ARFForecastModel,
     ARFModel,
+    Fund,
     FundBacktestResult,
+    FundSpec,
     Price,
     PriceSnapshot,
     QuantModel,
@@ -26,6 +28,9 @@ from arf.fund import (
     load_spec,
     score,
 )
+from arf.fund.backtest import replay_grid
+from arf.fund.clock import BarClock, DailyClock
+from arf.fund.pipeline import assess_fund
 
 
 class _DummyPriceClient:
@@ -426,6 +431,65 @@ class TestARFModel:
         assert too_early.value == 0.0
         assert too_early.metadata.get("abstained") is True
 
+    def test_intraday_excludes_same_day_snapshot_and_future_revisions(self):
+        frame = pd.DataFrame([
+            {
+                "ticker": "NVDA",
+                "as_of_date": "2026-05-31",
+                "revision": 1,
+                "fetched_at": "2026-05-31 20:00:00",
+                "leg": "US",
+                "arf": 55.0,
+                "decile": 5,
+                "froth_flag": False,
+                "e_score": 80.0,
+                "v_score": 30.0,
+                "implied_growth_gap": -0.2,
+                "roe": 0.9,
+                "ps_ratio": 15.0,
+            },
+            {
+                "ticker": "NVDA",
+                "as_of_date": "2026-05-31",
+                "revision": 2,
+                "fetched_at": "2026-06-01 12:00:00",
+                "leg": "US",
+                "arf": 55.0,
+                "decile": 5,
+                "froth_flag": False,
+                "e_score": 20.0,
+                "v_score": 80.0,
+                "implied_growth_gap": 0.5,
+                "roe": 0.1,
+                "ps_ratio": 30.0,
+            },
+            {
+                "ticker": "NVDA",
+                "as_of_date": "2026-06-01",
+                "revision": 1,
+                "fetched_at": "2026-06-01 08:00:00",
+                "leg": "US",
+                "arf": 55.0,
+                "decile": 5,
+                "froth_flag": False,
+                "e_score": 99.0,
+                "v_score": 10.0,
+                "implied_growth_gap": -0.9,
+                "roe": 1.2,
+                "ps_ratio": 10.0,
+            },
+        ])
+        model = ARFModel(snapshots_df=frame)
+        # At 09:30 on 2026-06-01, neither the same-day EOD snapshot nor the 12:00 revision is visible.
+        early = model.predict("NVDA", "2026-06-01T09:30:00", _DummyPriceClient())
+        assert early.metadata["snapshot_date"] == "2026-05-31"
+        assert early.components["e_score"] == 80.0
+
+        # At 12:30 on 2026-06-01, revision 2 of the prior-day snapshot is visible, still not 2026-06-01 EOD.
+        later = model.predict("NVDA", "2026-06-01T12:30:00", _DummyPriceClient())
+        assert later.metadata["snapshot_date"] == "2026-05-31"
+        assert later.components["e_score"] == 20.0
+
 
 # ---------------------------------------------------------------------------
 # 3. ARFForecastModel
@@ -478,6 +542,137 @@ class TestARFForecastModel:
         empty = ARFForecastModel(forecasts_df=pd.DataFrame()).predict("NVDA", "2026-06-15", client)
         assert empty.value == 0.0
         assert empty.metadata.get("abstained") is True
+
+    def test_filters_by_target_horizon_days_and_model_version(self):
+        frame = pd.DataFrame([
+            {
+                "ticker": "NVDA",
+                "as_of_date": "2026-06-01",
+                "horizon_days": 30,
+                "predicted_rev_growth": 0.12,
+                "expected_beat_pct": 0.02,
+                "eps_surprise_prob": 0.55,
+                "revision_velocity_14d": 0.01,
+                "fair_value_p50": 130.0,
+                "expected_return_p50": 0.05,
+                "regime_breakout_prob": 0.50,
+                "model_version": "v1.0",
+                "created_at": "2026-06-01 20:00:00",
+            },
+            {
+                "ticker": "NVDA",
+                "as_of_date": "2026-06-01",
+                "horizon_days": 90,
+                "predicted_rev_growth": 0.40,
+                "expected_beat_pct": 0.15,
+                "eps_surprise_prob": 0.80,
+                "revision_velocity_14d": 0.05,
+                "fair_value_p50": 150.0,
+                "expected_return_p50": 0.20,
+                "regime_breakout_prob": 0.75,
+                "model_version": "v1.0",
+                "created_at": "2026-06-01 20:00:00",
+            },
+            {
+                "ticker": "NVDA",
+                "as_of_date": "2026-06-01",
+                "horizon_days": 90,
+                "predicted_rev_growth": 0.50,
+                "expected_beat_pct": 0.25,
+                "eps_surprise_prob": 0.90,
+                "revision_velocity_14d": 0.08,
+                "fair_value_p50": 175.0,
+                "expected_return_p50": 0.30,
+                "regime_breakout_prob": 0.85,
+                "model_version": "v2.0",
+                "created_at": "2026-06-01 21:00:00",
+            },
+        ])
+        client = _DummyPriceClient()
+        # Default horizon=90 ignores the leading 30d row and breaks ties by latest created_at/version.
+        latest_90 = ARFForecastModel(forecasts_df=frame).predict("NVDA", "2026-06-15", client)
+        assert latest_90.metadata["horizon_days"] == 90
+        assert latest_90.metadata["model_version"] == "v2.0"
+        assert latest_90.components["fair_value_p50"] == 175.0
+
+        # Explicit model_version selects v1.0 for horizon 90.
+        v1_90 = ARFForecastModel(
+            forecasts_df=frame, target_horizon_days=90, model_version="v1.0"
+        ).predict("NVDA", "2026-06-15", client)
+        assert v1_90.metadata["horizon_days"] == 90
+        assert v1_90.metadata["model_version"] == "v1.0"
+        assert v1_90.components["fair_value_p50"] == 150.0
+
+        # Explicit target_horizon_days=30 selects the 30d row.
+        h30 = ARFForecastModel(forecasts_df=frame, target_horizon_days=30).predict(
+            "NVDA", "2026-06-15", client
+        )
+        assert h30.metadata["horizon_days"] == 30
+        assert h30.components["fair_value_p50"] == 130.0
+
+    def test_nan_expected_beat_and_p50_omit_zero_strings_in_rationale(self):
+        frame = pd.DataFrame([{
+            "ticker": "NVDA",
+            "as_of_date": "2026-06-01",
+            "horizon_days": 90,
+            "predicted_rev_growth": 0.42,
+            "consensus_rev_growth": float("nan"),
+            "expected_beat_pct": float("nan"),
+            "eps_surprise_prob": 0.60,
+            "revision_velocity_14d": float("nan"),
+            "fair_value_p10": float("nan"),
+            "fair_value_p50": float("nan"),
+            "fair_value_p90": float("nan"),
+            "expected_return_p50": float("nan"),
+            "regime_breakout_prob": 0.50,
+            "chip_concentration_ratio": float("nan"),
+            "model_version": "v1.0",
+        }])
+        sig = ARFForecastModel(forecasts_df=frame).predict("NVDA", "2026-06-15", _DummyPriceClient())
+        assert "Expected Rev Beat" not in sig.reasoning
+        assert "P50 Target Upside" not in sig.reasoning
+        assert "Pred Growth 42.0%" in sig.reasoning
+        assert "fair_value_p50" not in sig.components
+        assert "fair_value_p10" not in sig.components
+        assert "fair_value_p90" not in sig.components
+        assert "chip_concentration_ratio" not in sig.components
+
+    def test_intraday_excludes_same_day_forecast(self):
+        frame = pd.DataFrame([
+            {
+                "ticker": "NVDA",
+                "as_of_date": "2026-05-31",
+                "horizon_days": 90,
+                "predicted_rev_growth": 0.30,
+                "expected_beat_pct": 0.10,
+                "eps_surprise_prob": 0.70,
+                "revision_velocity_14d": 0.03,
+                "fair_value_p50": 140.0,
+                "expected_return_p50": 0.15,
+                "regime_breakout_prob": 0.65,
+                "model_version": "v1.0",
+                "created_at": "2026-05-31 21:00:00",
+            },
+            {
+                "ticker": "NVDA",
+                "as_of_date": "2026-06-01",
+                "horizon_days": 90,
+                "predicted_rev_growth": 0.60,
+                "expected_beat_pct": 0.30,
+                "eps_surprise_prob": 0.95,
+                "revision_velocity_14d": 0.10,
+                "fair_value_p50": 200.0,
+                "expected_return_p50": 0.40,
+                "regime_breakout_prob": 0.90,
+                "model_version": "v1.0",
+                "created_at": "2026-06-01 08:00:00",
+            },
+        ])
+        sig = ARFForecastModel(forecasts_df=frame).predict(
+            "NVDA", "2026-06-01T09:30:00", _DummyPriceClient()
+        )
+        assert sig.metadata["forecast_date"] == "2026-05-31"
+        assert sig.components["fair_value_p50"] == 140.0
 
 
 # ---------------------------------------------------------------------------
@@ -765,3 +960,124 @@ class TestEndToEndReplay:
         assert not cockpit.clamps.empty
         assert list(cockpit.pod_weights["Pod"]) == ["arf-thematic"]
         assert cockpit.scorecard is not None
+
+
+# ---------------------------------------------------------------------------
+# 8. Pipeline & Replay Grid Correctness
+# ---------------------------------------------------------------------------
+
+
+class _IntradayStubClient:
+    """Returns distinct daily-close vs minute-bar prices to catch lookahead."""
+
+    def get_prices(
+        self,
+        ticker: str,
+        start_date: str,
+        end_date: str,
+        interval: str = "day",
+        interval_multiplier: int = 1,
+        **kwargs: object,
+    ) -> list[Price]:
+        if ticker == "MISSING":
+            return []
+        if interval == "minute":
+            return [
+                Price(
+                    open=100.0,
+                    high=101.0,
+                    low=99.0,
+                    close=100.0,
+                    volume=1000,
+                    time="2026-06-01T09:30:00-04:00",
+                )
+            ]
+        return [
+            Price(
+                open=990.0,
+                high=1000.0,
+                low=985.0,
+                close=999.0,
+                volume=100000,
+                time="2026-06-01T20:00:00Z",
+            )
+        ]
+
+    def get_snapshot(self, ticker: str) -> PriceSnapshot | None:
+        return None
+
+
+def _minimal_fund(
+    snapshots_df: pd.DataFrame,
+    *,
+    rebalance: str = "daily",
+    interval: float | None = None,
+) -> Fund:
+    spec_data: dict[str, object] = {
+        "schema_version": 2,
+        "name": "test-fund",
+        "rebalance": rebalance,
+        "risk": {"max_position_pct": 0.5, "max_gross_exposure": 1.0},
+        "strategies": [
+            {
+                "name": "s1",
+                "weight": 1.0,
+                "blend": {"mode": "long_short", "gross_target": 1.0},
+                "models": [{"name": "arf", "weight": 1.0}],
+            }
+        ],
+    }
+    if interval is not None:
+        spec_data["interval"] = interval
+    spec = FundSpec.model_validate(spec_data)
+    model = ARFModel(snapshots_df=snapshots_df)
+    return Fund(spec=spec, models={"s1": [model]})
+
+
+class TestPipelineAndReplayGrid:
+    def test_assess_fund_incomplete_session_error_wording(
+        self, sample_snapshots_df: pd.DataFrame
+    ):
+        client = _DummyPriceClient()
+        fund = _minimal_fund(sample_snapshots_df)
+        with pytest.raises(ValueError, match="requires complete data"):
+            assess_fund(fund, "2099-01-01", client, ["NVDA"], clock=DailyClock(client))
+
+    def test_assess_fund_intraday_uses_minute_bar_marks_not_daily_close(
+        self, sample_snapshots_df: pd.DataFrame
+    ):
+        client = _IntradayStubClient()
+        fund = _minimal_fund(sample_snapshots_df, rebalance="minute", interval=5.0)
+        clock = BarClock(client, 300, fund.spec.window)
+        decision = assess_fund(
+            fund, "2026-06-01T09:30:00", client, ["NVDA", "MISSING"], clock=clock
+        )
+        assert decision.marks == {"NVDA": 100.0}
+        assert [s.ticker for s in decision.skipped] == ["MISSING"]
+
+    @pytest.mark.parametrize(
+        ("interval_min", "expected_label_part", "expect_mismatch"),
+        [
+            (0.5, "every 1m", True),
+            (1.5, "every 1m", True),
+            (2.5, "every 2m", True),
+            (5.0, "every 5m", False),
+        ],
+    )
+    def test_replay_grid_floors_fractional_minutes_and_matches_cadence_label(
+        self,
+        sample_snapshots_df: pd.DataFrame,
+        interval_min: float,
+        expected_label_part: str,
+        expect_mismatch: bool,
+    ):
+        fund = _minimal_fund(sample_snapshots_df, rebalance="minute", interval=interval_min)
+        _sessions, _clock, cadence, _ppy = replay_grid(
+            fund.spec, ["2026-06-01"], _IntradayStubClient()
+        )
+        assert cadence.startswith(expected_label_part)
+        if expect_mismatch:
+            effective = expected_label_part.removeprefix("every ")
+            assert f"backtested on {effective} bars" in cadence
+        else:
+            assert "backtested on" not in cadence
