@@ -4,7 +4,7 @@ import streamlit as st
 from arf.health import calibration_check, coverage_report
 from webapp.data import load_news_signals, load_snapshot
 from webapp.mobile import inject_mobile_css, is_mobile
-from webapp.ui import get_current_lang, render_ask_gemini, render_sidebar, tr
+from webapp.ui import get_current_lang, render_ask_gemini, render_sidebar, top5_display_df, tr
 
 inject_mobile_css()
 
@@ -139,14 +139,8 @@ st.divider()
 def _top5(leg_df, title):
     st.subheader(title)
     if len(leg_df):
-        top = leg_df.sort_values("arf", ascending=False).head(5)[
-            ["ticker", "name", "decile", "arf", "froth_flag"]
-        ].copy()
-        top["D"] = top["decile"].apply(lambda d: int(d) if d == d else "—")
-        top["ARF"] = top["arf"].apply(lambda v: f"{v:.1f}" if v == v else "—")
-        top["★"] = top["froth_flag"].apply(lambda f: "★" if f else "")
         st.dataframe(
-            top[["ticker", "name", "D", "ARF", "★"]],
+            top5_display_df(leg_df),
             hide_index=True,
             use_container_width=True,
         )

@@ -197,7 +197,8 @@ def score_stock_technical(
     Returns:
         float: Technical Score (0-100)
     """
-    close = float(indicator_row.get("close", 0))
+    close_raw = indicator_row.get("close", 0)
+    close = float(close_raw) if pd.notna(close_raw) else 0.0
     if close <= 0:
         return 0.0
         
@@ -210,23 +211,25 @@ def score_stock_technical(
     mas = {"ma5": 3, "ma10": 3, "ma20": 4, "ma30": 5, "ma60": 5, "ma120": 5}
     for ma_name, pts in mas.items():
         ma_val = indicator_row.get(ma_name)
-        if ma_val and not pd.isna(ma_val) and close > ma_val:
+        if pd.notna(ma_val) and ma_val and close > ma_val:
             trend_score += pts
             
     # Points for Bullish Alignment (多头排列)
-    if bool(indicator_row.get("ma_bullish_alignment", False)):
+    ma_bull = indicator_row.get("ma_bullish_alignment", False)
+    if pd.notna(ma_bull) and bool(ma_bull):
         trend_score += 10.0
         
     # Points for positive slope on medium-term MA (MA20 or MA30)
     ma20_slope = indicator_row.get("ma20_slope", 0)
-    if ma20_slope and not pd.isna(ma20_slope) and ma20_slope > 0:
+    if pd.notna(ma20_slope) and ma20_slope and ma20_slope > 0:
         trend_score += 5.0
         
     # ── 2. Momentum Factor (Max 20 pts) ───────────────────────────────────────
     momentum_score = 0.0
     
     # RSI scoring (prefer steady rising strength, penalise extreme overbought)
-    rsi = float(indicator_row.get("rsi", 50))
+    rsi_raw = indicator_row.get("rsi", 50)
+    rsi = float(rsi_raw) if pd.notna(rsi_raw) else 50.0
     if 50 <= rsi <= 70:
         momentum_score += 10.0  # optimal bullish range
     elif 40 <= rsi < 50:
@@ -245,9 +248,9 @@ def score_stock_technical(
     macd_dif = indicator_row.get("macd_dif", 0)
     macd_dea = indicator_row.get("macd_dea", 0)
     
-    if macd_hist and not pd.isna(macd_hist) and macd_hist > 0:
+    if pd.notna(macd_hist) and macd_hist and macd_hist > 0:
         momentum_score += 5.0  # histogram positive (bullish momentum)
-    if macd_dif and macd_dea and not pd.isna(macd_dif) and not pd.isna(macd_dea) and macd_dif > macd_dea:
+    if pd.notna(macd_dif) and pd.notna(macd_dea) and macd_dif > macd_dea:
         momentum_score += 5.0  # DIF > DEA (golden cross state)
         
     # ── 3. Volatility & Bollinger Position (Max 20 pts) ──────────────────────
@@ -257,7 +260,7 @@ def score_stock_technical(
     bb_upper = indicator_row.get("bollinger_upper")
     bb_lower = indicator_row.get("bollinger_lower")
     
-    if bb_upper and bb_lower and bb_upper > bb_lower and not pd.isna(bb_upper) and not pd.isna(bb_lower):
+    if pd.notna(bb_upper) and pd.notna(bb_lower) and bb_upper > bb_lower:
         # Calculate relative position in BB (0 = lower band, 1 = upper band)
         b_pos = (close - bb_lower) / (bb_upper - bb_lower)
         

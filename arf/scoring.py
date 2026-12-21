@@ -74,7 +74,7 @@ def implied_growth_gap(
 
 
 def _valid_fx(value: object) -> float | None:
-    if value is None or (isinstance(value, float) and math.isnan(value)):
+    if pd.isna(value):
         return None
     try:
         fx = float(value)
@@ -101,7 +101,7 @@ def _local_market_cap(row: pd.Series) -> float | None:
     and HK names report in their trading currency), then to 1.0.
     """
     mkt_cap = row.get("market_cap_usd")
-    if mkt_cap is None or (isinstance(mkt_cap, float) and math.isnan(mkt_cap)):
+    if pd.isna(mkt_cap):
         return None
     fx = (
         _valid_fx(row.get("financial_fx_usd"))
@@ -120,7 +120,7 @@ def implied_growth_for_row(row: pd.Series, wacc: float) -> float | None:
     """
     mkt_cap_local = _local_market_cap(row)
     fcf = row.get("free_cash_flow")
-    if mkt_cap_local is None or fcf is None or (isinstance(fcf, float) and math.isnan(fcf)):
+    if mkt_cap_local is None or pd.isna(fcf):
         return None
     return reverse_dcf(mkt_cap_local, float(fcf), wacc)
 
@@ -133,7 +133,7 @@ def implied_growth_gap_for_row(row: pd.Series, wacc: float) -> float | None:
     """
     g_star = implied_growth_for_row(row, wacc)
     consensus = row.get("eps_2yr_cagr")
-    if g_star is None or consensus is None or (isinstance(consensus, float) and math.isnan(consensus)):
+    if g_star is None or pd.isna(consensus):
         return None
     return g_star - float(consensus)
 
@@ -206,7 +206,7 @@ def v_score(df: pd.DataFrame, wacc: float = 0.10) -> pd.Series:
     for i, row in df.iterrows():
         mkt_cap_local = _local_market_cap(row)
         fcf = row.get("free_cash_flow")
-        if mkt_cap_local is None or fcf is None or (isinstance(fcf, float) and math.isnan(fcf)):
+        if mkt_cap_local is None or pd.isna(fcf):
             gaps[i] = float("nan")
         else:
             g_star = reverse_dcf(mkt_cap_local, float(fcf), wacc)
@@ -222,7 +222,7 @@ def v_score(df: pd.DataFrame, wacc: float = 0.10) -> pd.Series:
         pegs[i] = peg if peg is not None else float("nan")
 
     # Component 3: EV/Sales 5-year percentile (already 0–100, higher → more stretched)
-    ev_pct = df["ev_sales_5yr_percentile"].astype(float)
+    ev_pct = pd.to_numeric(df["ev_sales_5yr_percentile"], errors="coerce")
 
     # Rank each component within the group, then average available components
     c1 = percentile_rank(gaps)
@@ -236,12 +236,12 @@ def v_score(df: pd.DataFrame, wacc: float = 0.10) -> pd.Series:
     # Fallback for pure story stocks with negative FCF, negative PE, and no 5yr history.
     # We rank them by their raw EV/Sales multiple so they still receive a v_score.
     if "ev_sales" in df.columns:
-        ev_sales = df["ev_sales"].astype(float)
+        ev_sales = pd.to_numeric(df["ev_sales"], errors="coerce")
         c_fallback = percentile_rank(ev_sales)
         raw_v = raw_v.fillna(c_fallback)
 
     # Quality adjustment: subtract (ROE − wacc) normalized to ±20 points
-    roe = df["roe"].astype(float)
+    roe = pd.to_numeric(df["roe"], errors="coerce")
     roe_adj_raw = (roe - wacc) / 1.0  # normalizer: 100% ROE swing = 100 pts
     roe_adj = roe_adj_raw.fillna(0.0).clip(-0.20, 0.20) * 100.0  # ±20 pts
     adjusted = (raw_v - roe_adj).clip(0, 100)
@@ -254,6 +254,23 @@ def _is_nan(x: object) -> bool:
         return math.isnan(float(x))  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return True
+
+
+def _num_or(value: object, default: float) -> float:
+    """Coerce ``value`` to float, returning ``default`` when null/NA/non-numeric.
+
+    Unlike ``value or default``, this treats ``0.0`` as a real value and
+    tolerates ``pd.NA`` without raising ``TypeError: boolean value of NA``.
+    """
+    try:
+        if pd.isna(value):
+            return default
+    except (TypeError, ValueError):
+        return default
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
 
 
 # ── ARF combination ───────────────────────────────────────────────────────────
@@ -332,7 +349,7 @@ def compute_arf(
             leg_df["decile"] = None
         else:
             leg_df["decile"] = leg_df["arf"].apply(
-                lambda x: decile_assignment(x) if not math.isnan(x) else None
+                lambda x: decile_assignment(x) if pd.notna(x) else None
             )
 
         # Reverse-DCF implied growth + gap vs consensus (local-currency basis,
@@ -348,13 +365,13 @@ def compute_arf(
         _wacc = wacc_us if leg_name == "US" else wacc_china
         def _froth(row: pd.Series, w: float = _wacc) -> bool:
             d = row.get("decile")
-            if d is None or (isinstance(d, float) and math.isnan(d)):
+            if pd.isna(d):
                 return False
             return froth_flag(
                 int(d),
-                float(row.get("roe") or 1.0),
+                _num_or(row.get("roe"), 1.0),
                 w,
-                float(row.get("ps_ratio") or 0.0),
+                _num_or(row.get("ps_ratio"), 0.0),
             )
 
         leg_df["froth_flag"] = leg_df.apply(_froth, axis=1)

@@ -183,7 +183,8 @@ def run_batch_backtests(
             tech_score = score_stock_technical(latest, chip_metrics)
             result.tech_score = tech_score
             result.rsi = latest.get("rsi")
-            result.ma_bullish = bool(latest.get("ma_bullish_alignment", False))
+            ma_bull = latest.get("ma_bullish_alignment", False)
+            result.ma_bullish = bool(ma_bull) if pd.notna(ma_bull) else False
             result.chip_profit_ratio = profit_ratio
             result.chip_avg_cost = avg_cost
 
@@ -596,7 +597,7 @@ def generate_report_html(report: ReportData, lang: str = "zh") -> str:
                 "decile": int(r["decile"]) if pd.notna(r.get("decile")) else "—",
                 "e_score": f"{r['e_score']:.1f}" if pd.notna(r.get("e_score")) else "—",
                 "v_score": f"{r['v_score']:.1f}" if pd.notna(r.get("v_score")) else "—",
-                "froth": bool(r.get("froth_flag")),
+                "froth": bool(r.get("froth_flag")) if pd.notna(r.get("froth_flag")) else False,
                 "forward_pe": f"{r['forward_pe']:.1f}" if pd.notna(r.get("forward_pe")) else "—",
                 "ps_ratio": f"{r['ps_ratio']:.1f}" if pd.notna(r.get("ps_ratio")) else "—",
                 "roe": f"{r['roe']*100:.1f}%" if pd.notna(r.get("roe")) else "—",

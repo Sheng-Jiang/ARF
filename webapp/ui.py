@@ -227,6 +227,7 @@ def _build_display_df(df: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for _, r in df.sort_values("arf", ascending=False, na_position="last").iterrows():
         d = r.get("decile")
+        froth = _is_true(r.get("froth_flag"))
         rows.append({
             cols["ticker"]: r.get("ticker", ""),
             cols["name"]: r.get("name", ""),
@@ -235,20 +236,36 @@ def _build_display_df(df: pd.DataFrame) -> pd.DataFrame:
             "ARF": _fmt_num(r.get("arf")),
             "E": _fmt_num(r.get("e_score")),
             "V": _fmt_num(r.get("v_score")),
-            "★": "★" if r.get("froth_flag") else "",
+            "★": "★" if froth else "",
             cols["fwd_pe"]: _fmt_num(r.get("forward_pe")),
             cols["ps"]: _fmt_num(r.get("ps_ratio")),
             cols["rev"]: _fmt_pct(r.get("revenue_yoy_growth")),
             cols["roe"]: _fmt_pct(r.get("roe")),
             "_decile": d,
-            "_froth": bool(r.get("froth_flag")),
+            "_froth": froth,
         })
     return pd.DataFrame(rows)
 
 
+def _is_true(val: object) -> bool:
+    """Safely coerce a nullable Pandas/DuckDB boolean (tolerating pd.NA)."""
+    return bool(val) if pd.notna(val) else False
+
+
+def top5_display_df(leg_df: pd.DataFrame) -> pd.DataFrame:
+    """Top-5 ARF rows formatted as all-string display columns for ``st.dataframe``."""
+    top = leg_df.sort_values("arf", ascending=False, na_position="last").head(5)[
+        ["ticker", "name", "decile", "arf", "froth_flag"]
+    ].copy()
+    top["D"] = top["decile"].apply(lambda d: f"D{int(d)}" if pd.notna(d) else "—")
+    top["ARF"] = top["arf"].apply(lambda v: f"{float(v):.1f}" if pd.notna(v) else "—")
+    top["★"] = top["froth_flag"].apply(lambda f: "★" if (pd.notna(f) and bool(f)) else "")
+    return top[["ticker", "name", "D", "ARF", "★"]]
+
+
 def _row_style(row: pd.Series) -> list[str]:
     d = row.get("_decile")
-    froth = bool(row.get("_froth", False))
+    froth = _is_true(row.get("_froth", False))
     try:
         d = int(d) if d is not None and not pd.isna(d) else None
     except (TypeError, ValueError):
@@ -320,7 +337,7 @@ def scatter_plot(df: pd.DataFrame, leg_name: str) -> go.Figure:
         v_lbl = "V" if is_en else "V分"
         return (
             f"<b>{row['ticker']}</b> — {row.get('name', '')}<br>"
-            f"ARF {_fmt_num(row.get('arf'))}  D{d}  {'★' if row.get('froth_flag') else ''}<br>"
+            f"ARF {_fmt_num(row.get('arf'))}  D{d}  {'★' if _is_true(row.get('froth_flag')) else ''}<br>"
             f"{e_lbl} {_fmt_num(row.get('e_score'))}  {v_lbl} {_fmt_num(row.get('v_score'))}<br>"
             f"P/S {ps}  ROE {roe}"
         )

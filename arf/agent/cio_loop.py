@@ -51,6 +51,11 @@ log = logging.getLogger(__name__)
 _ACTIVE_THESIS_STAGES = ("thesis_formulated", "committee_pending", "active_watch")
 
 
+def _is_true(val: object) -> bool:
+    """Safely coerce a nullable Pandas/DuckDB boolean (tolerating pd.NA)."""
+    return bool(val) if pd.notna(val) else False
+
+
 def _num_or(val: Any, default: float) -> float:
     """Coerce val via _num(), returning default only when None/NaN (preserving 0.0)."""
     n = _num(val)
@@ -164,7 +169,7 @@ def evaluate_cio_gates(
         )
 
     # G3: Froth Circuit Breaker
-    if bool(row.get("froth_flag")):
+    if _is_true(row.get("froth_flag")):
         return (
             GateVerdict.BLOCKED_FROTH,
             "G3 Froth Flag triggered (D1 bubble + ROE < WACC + P/S > 25)",
@@ -276,7 +281,7 @@ def scan_material_deltas(
             (beat is not None and beat >= 0.05) or (ret_p50 is not None and ret_p50 >= 0.12)
         )
 
-        if bool(d.get("froth_flag")):
+        if _is_true(d.get("froth_flag")):
             froth.append(d)
         elif is_bullish:
             longs.append(d)
@@ -560,7 +565,7 @@ def evaluate_thesis_watchdog(
         else:
             # Check active IDR tickers plus any froth tickers from snapshot
             for t, r in snap_map.items():
-                if bool(r.get("froth_flag")):
+                if _is_true(r.get("froth_flag")):
                     active_db_tickers.add(t)
             target_tickers = sorted(active_db_tickers)
 
@@ -580,7 +585,7 @@ def evaluate_thesis_watchdog(
         is_held = t in norm_held
 
         # 1. G3 Froth Circuit Breaker Alert
-        is_froth = bool(metrics.get("froth_flag"))
+        is_froth = _is_true(metrics.get("froth_flag"))
         if is_froth:
             decile = metrics.get("decile")
             roe = _num(metrics.get("roe"))
@@ -811,7 +816,7 @@ def build_cio_decision_packet(
         surprise_prob = _num(f_row.get("eps_surprise_prob"))
         breakout_prob = _num(f_row.get("regime_breakout_prob"))
         is_held = t in norm_held
-        is_froth = t in froth_tickers or bool(snap_row.get("froth_flag"))
+        is_froth = t in froth_tickers or _is_true(snap_row.get("froth_flag"))
 
         kill_conds = default_kill_conditions_for_row(snap_row)
         breached_reasons: list[str] = [
@@ -957,7 +962,7 @@ def build_cio_decision_packet(
 
     # Synthesize macro regime summary
     total_names = len(snap_map)
-    froth_count = sum(1 for r in snap_map.values() if bool(r.get("froth_flag")))
+    froth_count = sum(1 for r in snap_map.values() if _is_true(r.get("froth_flag")))
     valid_arf = [_num(r.get("arf")) for r in snap_map.values() if _num(r.get("arf")) is not None]
     median_arf = float(np.median(valid_arf)) if valid_arf else 50.0
 

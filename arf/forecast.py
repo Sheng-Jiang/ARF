@@ -490,18 +490,24 @@ def compute_regime_breakout(
     avg_cost = tech_row.get("chip_avg_cost")
     c90_min = tech_row.get("chip_90_cost_min")
     c90_max = tech_row.get("chip_90_cost_max")
-    ma_bullish = bool(tech_row.get("ma_bullish_alignment") or tech_row.get("ma_bullish"))
+    ma_align = tech_row.get("ma_bullish_alignment")
+    ma_bull = tech_row.get("ma_bullish")
+    # Preserve the original fallback (alignment OR ma_bullish) while treating
+    # pd.NA / NaN as falsy instead of raising on truthiness.
+    ma_bullish = (pd.notna(ma_align) and bool(ma_align)) or (
+        pd.notna(ma_bull) and bool(ma_bull)
+    )
     rsi = tech_row.get("rsi")
 
     concentration_ratio = None
-    if avg_cost and avg_cost > 0 and c90_min is not None and c90_max is not None:
+    if pd.notna(avg_cost) and avg_cost > 0 and pd.notna(c90_min) and pd.notna(c90_max):
         concentration_ratio = float((c90_max - c90_min) / avg_cost)
 
     # Base breakout score
     score = 0.50
 
     # 1. Profit ratio influence: High profit ratio means little overhead trapped supply
-    if chip_profit is not None and not math.isnan(chip_profit):
+    if pd.notna(chip_profit):
         if chip_profit >= 0.80:
             score += 0.15
         elif chip_profit <= 0.35:
@@ -522,7 +528,7 @@ def compute_regime_breakout(
     # 5. Penalties for frothy overbought or bubble stocks
     if froth_flag:
         score -= 0.20
-    if rsi is not None and rsi > 80:
+    if pd.notna(rsi) and rsi > 80:
         score -= 0.10
 
     breakout_prob = float(np.clip(score, 0.05, 0.95))
@@ -580,7 +586,8 @@ def generate_forecast_for_ticker(
     market_cap_local = _local_market_cap(row) or 0.0
     fcf0 = _num(row.get("free_cash_flow"))
     leg = str(row.get("leg") or "US")
-    froth = bool(row.get("froth_flag") or False)
+    froth_val = row.get("froth_flag")
+    froth = bool(froth_val) if pd.notna(froth_val) else False
     wacc = 0.10 if leg == "US" else 0.12
 
     # Consensus growth benchmark
