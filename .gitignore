@@ -35,3 +35,6 @@ htmlcov/
 *.png
 !docs/wechat/images/*.png
 
+# Local third-party reference PDFs
+docs/The AI Investment firm.pdf
+
