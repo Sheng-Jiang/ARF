@@ -3,20 +3,14 @@
     {
       "name": "ARF (AI Relevance Factor)",
       "path": "."
-    },
-    {
-      "name": "ai-hedge-fund (Execution & Simulation)",
-      "path": "../ai-hedge-fund"
     }
   ],
   "settings": {
     "python.analysis.extraPaths": [
-      "${workspaceFolder:ARF (AI Relevance Factor)}",
-      "${workspaceFolder:ai-hedge-fund (Execution & Simulation)}"
+      "${workspaceFolder:ARF (AI Relevance Factor)}"
     ],
     "python.autoComplete.extraPaths": [
-      "${workspaceFolder:ARF (AI Relevance Factor)}",
-      "${workspaceFolder:ai-hedge-fund (Execution & Simulation)}"
+      "${workspaceFolder:ARF (AI Relevance Factor)}"
     ],
     "files.exclude": {
       "**/.git": true,
