@@ -214,7 +214,8 @@ def score_stock_technical(
             trend_score += pts
             
     # Points for Bullish Alignment (多头排列)
-    if bool(indicator_row.get("ma_bullish_alignment", False)):
+    ma_bull = indicator_row.get("ma_bullish_alignment", False)
+    if pd.notna(ma_bull) and bool(ma_bull):
         trend_score += 10.0
         
     # Points for positive slope on medium-term MA (MA20 or MA30)

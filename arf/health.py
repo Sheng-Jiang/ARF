@@ -440,7 +440,7 @@ def calibration_check(
                 arf=_safe_float(row.get("arf")),
                 e_score=_safe_float(row.get("e_score")),
                 v_score=_safe_float(row.get("v_score")),
-                froth_flag=bool(row.get("froth_flag")),
+                froth_flag=bool(row.get("froth_flag")) if pd.notna(row.get("froth_flag")) else False,
                 status=status,
             )
         )

@@ -424,7 +424,7 @@ else:
         cal_df["ARF"] = cal_df["arf"].apply(
             lambda v: f"{v:.1f}" if pd.notna(v) else "—"
         )
-        cal_df["★"] = cal_df["froth"].apply(lambda f: "★" if f else "")
+        cal_df["★"] = cal_df["froth"].apply(lambda f: "★" if (pd.notna(f) and bool(f)) else "")
         display_cal = cal_df[
             ["ticker", "D", "expected", "ARF", "e_score", "v_score", "★", result_col]
         ].rename(columns={

@@ -490,7 +490,10 @@ def compute_regime_breakout(
     avg_cost = tech_row.get("chip_avg_cost")
     c90_min = tech_row.get("chip_90_cost_min")
     c90_max = tech_row.get("chip_90_cost_max")
-    ma_bullish = bool(tech_row.get("ma_bullish_alignment") or tech_row.get("ma_bullish"))
+    ma_val = tech_row.get("ma_bullish_alignment")
+    if pd.isna(ma_val):
+        ma_val = tech_row.get("ma_bullish")
+    ma_bullish = bool(ma_val) if pd.notna(ma_val) else False
     rsi = tech_row.get("rsi")
 
     concentration_ratio = None
@@ -580,7 +583,8 @@ def generate_forecast_for_ticker(
     market_cap_local = _local_market_cap(row) or 0.0
     fcf0 = _num(row.get("free_cash_flow"))
     leg = str(row.get("leg") or "US")
-    froth = bool(row.get("froth_flag") or False)
+    froth_val = row.get("froth_flag")
+    froth = bool(froth_val) if pd.notna(froth_val) else False
     wacc = 0.10 if leg == "US" else 0.12
 
     # Consensus growth benchmark

@@ -7,6 +7,8 @@ import uuid
 from datetime import date
 from pathlib import Path
 
+import pandas as pd
+
 from arf.agent.radar import _extract_json_payload
 from arf.agent.schemas import (
     DecisionAction,
@@ -100,6 +102,9 @@ def _quant_snapshot(quant_profile: dict) -> QuantFactorSnapshot:
     failing the whole card.
     """
     data = dict(quant_profile)
+    for key, val in list(data.items()):
+        if not isinstance(val, (list, dict, tuple, set)) and pd.isna(val):
+            data[key] = None
     for field in ("froth_flag", "ma_bullish"):
         if data.get(field) is None:
             data[field] = False
@@ -108,9 +113,7 @@ def _quant_snapshot(quant_profile: dict) -> QuantFactorSnapshot:
     if not data.get("leg"):
         data["leg"] = "US"
     as_of = data.get("as_of_date")
-    # ``pd.NaT`` and NaN are not ``None`` but compare unequal to themselves;
-    # stringifying them would store "NaT"/"nan", which DuckDB rejects as a DATE.
-    if as_of is None or as_of != as_of:
+    if not as_of:
         data["as_of_date"] = ""
     else:
         data["as_of_date"] = str(as_of)[:10]
@@ -203,7 +206,8 @@ def compile_investment_decision_record(
 
     # Evaluate Outside-Model G3 Risk Gate
     cost_of_equity = 0.10 if leg == "US" else 0.12
-    is_froth = bool(quant_profile.get("froth_flag", False))
+    froth_val = quant_profile.get("froth_flag", False)
+    is_froth = bool(froth_val) if pd.notna(froth_val) else False
     roe_val = quant_profile.get("roe")
     hurdle_met = bool(roe_val is not None and roe_val >= cost_of_equity)
     thesis_type = parsed.get("thesis_type", "neutral_watch")

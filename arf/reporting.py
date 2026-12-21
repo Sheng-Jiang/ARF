@@ -24,7 +24,8 @@ def _pct(val: object) -> str:
 
 
 def _froth_marker(row: pd.Series) -> str:
-    if row.get("froth_flag") is True:
+    val = row.get("froth_flag")
+    if pd.notna(val) and bool(val):
         return "★"
     return ""
 
@@ -38,7 +39,7 @@ def _leg_table(df: pd.DataFrame) -> str:
         ("D", lambda r: _fmt(r.get("decile"), ".0f")),
         ("E", lambda r: _fmt(r.get("e_score"))),
         ("V", lambda r: _fmt(r.get("v_score"))),
-        ("Froth", lambda r: "**True** ★" if r.get("froth_flag") else "False"),
+        ("Froth", lambda r: "**True** ★" if (pd.notna(r.get("froth_flag")) and bool(r.get("froth_flag"))) else "False"),
         ("Fwd P/E", lambda r: _fmt(r.get("forward_pe"))),
         ("P/S", lambda r: _fmt(r.get("ps_ratio"))),
         ("Rev YoY", lambda r: _pct(r.get("revenue_yoy_growth"))),

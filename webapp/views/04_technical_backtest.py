@@ -3,6 +3,7 @@ import datetime
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import streamlit as st
 import yaml
 
@@ -334,9 +335,17 @@ with c1:
     st.markdown(f"**{tr('技术状态：', 'Technical State:')}** <span style='color:{strength_color}; font-weight:bold;'>{strength_badge}</span>", unsafe_allow_html=True)
 
     # Small checklist of strengths
-    above_ma20 = "✅" if latest_row["close"] > latest_row["ma20"] else "❌"
-    bull_align = "✅" if latest_row["ma_bullish_alignment"] else "❌"
-    macd_gold = "✅" if latest_row["macd_dif"] > latest_row["macd_dea"] else "❌"
+    above_ma20 = (
+        "✅"
+        if pd.notna(latest_row["close"]) and pd.notna(latest_row["ma20"]) and latest_row["close"] > latest_row["ma20"]
+        else "❌"
+    )
+    bull_align = "✅" if (pd.notna(latest_row["ma_bullish_alignment"]) and bool(latest_row["ma_bullish_alignment"])) else "❌"
+    macd_gold = (
+        "✅"
+        if pd.notna(latest_row["macd_dif"]) and pd.notna(latest_row["macd_dea"]) and latest_row["macd_dif"] > latest_row["macd_dea"]
+        else "❌"
+    )
     st.markdown(tr(
         f"- 站上20日均线: {above_ma20} | 均线多头排列: {bull_align} | MACD金叉: {macd_gold}",
         f"- Above MA20: {above_ma20} | Bullish MA alignment: {bull_align} | MACD golden cross: {macd_gold}",

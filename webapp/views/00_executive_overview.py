@@ -1,4 +1,5 @@
 """ARF 仪表盘 — 首页：所选快照日期的核心指标概览。"""
+import pandas as pd
 import streamlit as st
 
 from arf.health import calibration_check, coverage_report
@@ -139,12 +140,12 @@ st.divider()
 def _top5(leg_df, title):
     st.subheader(title)
     if len(leg_df):
-        top = leg_df.sort_values("arf", ascending=False).head(5)[
+        top = leg_df.sort_values("arf", ascending=False, na_position="last").head(5)[
             ["ticker", "name", "decile", "arf", "froth_flag"]
         ].copy()
-        top["D"] = top["decile"].apply(lambda d: int(d) if d == d else "—")
-        top["ARF"] = top["arf"].apply(lambda v: f"{v:.1f}" if v == v else "—")
-        top["★"] = top["froth_flag"].apply(lambda f: "★" if f else "")
+        top["D"] = top["decile"].apply(lambda d: f"D{int(d)}" if pd.notna(d) else "—")
+        top["ARF"] = top["arf"].apply(lambda v: f"{float(v):.1f}" if pd.notna(v) else "—")
+        top["★"] = top["froth_flag"].apply(lambda f: "★" if (pd.notna(f) and bool(f)) else "")
         st.dataframe(
             top[["ticker", "name", "D", "ARF", "★"]],
             hide_index=True,

@@ -77,7 +77,8 @@ def _factor_line(row: pd.Series) -> str:
         except (TypeError, ValueError):
             return str(v)
 
-    froth = "★FROTH" if bool(row.get("froth_flag")) else ""
+    froth_val = row.get("froth_flag")
+    froth = "★FROTH" if (pd.notna(froth_val) and bool(froth_val)) else ""
     decile = int(row["decile"]) if pd.notna(row.get("decile")) else "?"
     return (
         f"leg={row.get('leg')} layer={row.get('layer')} decile=D{decile} "

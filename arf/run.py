@@ -506,7 +506,11 @@ def _run_technical_pipeline(
                 "ma30": latest.get("ma30"),
                 "ma60": latest.get("ma60"),
                 "ma120": latest.get("ma120"),
-                "ma_bullish_alignment": bool(latest.get("ma_bullish_alignment", False)),
+                "ma_bullish_alignment": (
+                    bool(latest.get("ma_bullish_alignment", False))
+                    if pd.notna(latest.get("ma_bullish_alignment", False))
+                    else False
+                ),
                 "macd_dif": latest.get("macd_dif"),
                 "macd_dea": latest.get("macd_dea"),
                 "macd_hist": latest.get("macd_hist"),
