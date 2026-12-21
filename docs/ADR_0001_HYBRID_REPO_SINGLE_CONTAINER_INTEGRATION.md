@@ -1,6 +1,6 @@
 # ADR-0001: Hybrid-Repo Single-Container Architecture for AI CIO Integration
 
-* **Status:** Accepted
+* **Status:** Superseded by [ADR-0002](file:///Users/sheng/Developer/ARF/docs/ADR_0002_NATIVE_FUND_KERNEL_CARVEOUT.md)
 * **Date:** 2026-10-24
 * **Deciders:** Sheng Jiang (Lead), Antigravity AI
 * **Context:** ARF (AI Relevance Factor) & `ai-hedge-fund` Integration on Google Cloud Run

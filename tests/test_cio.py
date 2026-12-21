@@ -7,19 +7,19 @@ from datetime import date
 import pandas as pd
 import pytest
 
-pytest.importorskip("hedge_fund")
-
-from hedge_fund.backtesting import FundBacktestMetrics, FundBacktestResult  # noqa: E402
-from hedge_fund.fund import load_spec  # noqa: E402
-from hedge_fund.pipeline.models import DecisionRecord  # noqa: E402
-from hedge_fund.pipeline.session import SessionRecord  # noqa: E402
-from hedge_fund.risk.limits import ClampEvent  # noqa: E402
-
-from arf.cio import (  # noqa: E402
+from arf.cio import (
     PreloadedDataClient,
     build_cockpit,
     default_mandate_path,
     replay_window,
+)
+from arf.fund import (
+    ClampEvent,
+    DecisionRecord,
+    FundBacktestMetrics,
+    FundBacktestResult,
+    SessionRecord,
+    load_spec,
 )
 
 
@@ -52,11 +52,6 @@ class TestPreloadedDataClient:
         snapshot = PreloadedDataClient(_frames()).get_snapshot("NVDA")
         assert snapshot is not None
         assert snapshot.price == 102.0
-
-    def test_missing_fundamentals_are_empty_not_fabricated(self):
-        client = PreloadedDataClient(_frames())
-        assert client.get_financial_metrics("NVDA", "2026-10-02") == []
-        assert client.get_company_facts("NVDA") is None
 
 
 def _synthetic_result() -> FundBacktestResult:
