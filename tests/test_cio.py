@@ -7,19 +7,19 @@ from datetime import date
 import pandas as pd
 import pytest
 
-pytest.importorskip("hedge_fund")
-
-from hedge_fund.backtesting import FundBacktestMetrics, FundBacktestResult  # noqa: E402
-from hedge_fund.fund import load_spec  # noqa: E402
-from hedge_fund.pipeline.models import DecisionRecord  # noqa: E402
-from hedge_fund.pipeline.session import SessionRecord  # noqa: E402
-from hedge_fund.risk.limits import ClampEvent  # noqa: E402
-
-from arf.cio import (  # noqa: E402
+from arf.cio import (
     PreloadedDataClient,
     build_cockpit,
     default_mandate_path,
     replay_window,
+)
+from arf.fund import (
+    ClampEvent,
+    DecisionRecord,
+    FundBacktestMetrics,
+    FundBacktestResult,
+    SessionRecord,
+    load_spec,
 )
 
 
@@ -52,11 +52,6 @@ class TestPreloadedDataClient:
         snapshot = PreloadedDataClient(_frames()).get_snapshot("NVDA")
         assert snapshot is not None
         assert snapshot.price == 102.0
-
-    def test_missing_fundamentals_are_empty_not_fabricated(self):
-        client = PreloadedDataClient(_frames())
-        assert client.get_financial_metrics("NVDA", "2026-10-02") == []
-        assert client.get_company_facts("NVDA") is None
 
 
 def _synthetic_result() -> FundBacktestResult:
@@ -171,6 +166,69 @@ class TestBuildCockpit:
         assert layers.loc["L2 Compute Chips & Hardware", "Exposure"] == 10_000.0
         assert layers.loc["L4 Cloud & Foundation Models", "Exposure"] == -10_000.0
         assert cockpit.order_note.startswith("Pending decision")
+
+    def test_pending_orders_truncate_toward_zero_like_build_orders(self, snapshot_df):
+        spec = load_spec(default_mandate_path())
+        decision = DecisionRecord(
+            fund=spec.name,
+            as_of="2026-10-17",
+            spec=spec,
+            universe=["NVDA", "MSFT"],
+            marks={"NVDA": 300.0, "MSFT": 300.0},
+            skipped=[],
+            strategies=[],
+            target_weights={"NVDA": 0.2, "MSFT": -0.2},
+            clamps=[],
+            final_weights={"NVDA": 0.2, "MSFT": -0.2},
+        )
+        record = SessionRecord(
+            fund=spec.name,
+            session="2026-10-18",
+            universe=["NVDA", "MSFT"],
+            nav=100_000.0,
+            cash=100_000.0,
+            positions={},
+            marks={"NVDA": 300.0, "MSFT": 300.0},
+            benchmark="SPY",
+            benchmark_close=500.0,
+            rebalance=True,
+            decision=decision,
+            code_version="test",
+            mandate_hash="test",
+        )
+        metrics = FundBacktestMetrics(
+            total_return_pct=0.0,
+            annualized_return_pct=0.0,
+            sharpe_ratio=0.0,
+            max_drawdown_pct=0.0,
+            benchmark_return_pct=0.0,
+            excess_return_pct=0.0,
+            n_cycles=0,
+            n_orders=0,
+        )
+        result = FundBacktestResult(
+            fund=spec.name,
+            start="2026-10-18",
+            end="2026-10-18",
+            rebalance="weekly",
+            benchmark="SPY",
+            universe=["NVDA", "MSFT"],
+            capital=100_000.0,
+            dates=["2026-10-18"],
+            nav=[100_000.0],
+            benchmark_nav=[100_000.0],
+            metrics=metrics,
+            records=[record],
+        )
+        cockpit = build_cockpit(
+            result, snapshot_df=snapshot_df, spec_path=default_mandate_path(), lang="en"
+        )
+        orders = cockpit.staged_orders.set_index("Ticker")
+        # 0.2 * 100_000 / 300 = 66.666... -> truncated toward zero = 66 (not 67).
+        assert orders.loc["NVDA", "Side"] == "BUY"
+        assert orders.loc["NVDA", "Quantity"] == 66
+        assert orders.loc["MSFT", "Side"] == "SELL"
+        assert orders.loc["MSFT", "Quantity"] == 66
 
     def test_replay_window_ends_on_as_of(self):
         start, end = replay_window(date(2026, 10, 18), days=30)

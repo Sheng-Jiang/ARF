@@ -1,8 +1,8 @@
 """Streamlit Page: AI Chief Investment Officer (CIO) Executive Cockpit.
 
-The cockpit replays the ARF mandate over the US leg with ai-hedge-fund's
-backtest engine and renders the last session of that replay: the book, the
-orders, the risk clamps and the scorecard. Nothing on this page is a
+The cockpit replays the ARF mandate over the US leg with the native
+`arf.fund` backtest engine and renders the last session of that replay: the book,
+the orders, the risk clamps and the scorecard. Nothing on this page is a
 hardcoded sample — if the replay cannot run, the page says so.
 """
 
@@ -85,8 +85,6 @@ if as_of != selected_date:
     )
 
 try:
-    from hedge_fund.fund import load_spec
-
     from arf.cio import (
         build_cockpit,
         default_mandate_path,
@@ -94,13 +92,14 @@ try:
         replay_window,
         run_replay,
     )
+    from arf.fund import load_spec
 except Exception as exc:  # noqa: BLE001 — the page must explain a broken install
     st.error(
         tr(
-            "AI CIO 依赖未安装：需要 `aihf`（ai-hedge-fund）。"
-            f"请安装 `pip install -e '.[webapp]'` 后重试。\n\n`{exc}`",
-            "AI CIO dependencies are not installed: `aihf` (ai-hedge-fund) is required. "
-            f"Install with `pip install -e '.[webapp]'` and retry.\n\n`{exc}`",
+            "AI CIO 内部模块 `arf.fund` 加载失败。"
+            f"请确认本地安装完整（例如 `pip install -e '.[webapp]'`）后重试。\n\n`{exc}`",
+            "Unable to import the internal `arf.fund` module for the AI CIO cockpit. "
+            f"Verify your installation (e.g. `pip install -e '.[webapp]'`) and retry.\n\n`{exc}`",
         )
     )
     st.stop()
@@ -988,10 +987,10 @@ with tab_control:
         )
         st.info(
             tr(
-                "Paper tick 需要 `aihf paper create` 部署的基金目录。"
-                "生产容器没有持久磁盘，因此这里不伪造推进结果。",
-                "Paper ticks require a fund directory deployed via `aihf paper create`. "
-                "The production container has no persistent disk, so no advance is faked here.",
+                "Cloud Run 生产容器没有持久磁盘，因此驾驶舱以只读内存回放模式运行，"
+                "不执行或伪造持久化模拟盘推进。",
+                "The Cloud Run production container has no persistent disk, so the cockpit runs "
+                "read-only in-memory replay without executing or faking persistent paper-fund ticks.",
             )
         )
 

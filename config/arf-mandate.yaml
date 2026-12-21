@@ -2,8 +2,8 @@
 # Trades the US AI Infrastructure universe using the AI Relevance Factor.
 # Longs high-ROE AI compounders, shorts frothy valuation multiples.
 #
-# This file is the production copy used by the CIO cockpit. It mirrors
-# hedge_fund/fund/arf-mandate.yaml in ai-hedge-fund; keep the two in sync.
+# This file is the authoritative single-source-of-truth mandate inside ARF,
+# loaded directly by `arf.fund` and the CIO cockpit.
 schema_version: 2
 name: arf-hedge-fund
 strategies:

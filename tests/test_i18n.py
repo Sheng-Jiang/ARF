@@ -59,6 +59,8 @@ def test_no_legacy_pages_directory_and_views_exist():
 
 
 def test_app_navigation_preserves_switcher_across_views():
+    from pathlib import Path
+
     from streamlit.util import calc_hash
 
     # st.navigation identifies each page by calc_hash(url_path), so AppTest's
@@ -74,7 +76,8 @@ def test_app_navigation_preserves_switcher_across_views():
         "ai-screener": "AI Multi-Factor Stock Screener",
         "research-note": "Generate Comprehensive Research Report",
     }
-    at = AppTest.from_file("webapp/app.py", default_timeout=30)
+    app_path = Path(__file__).resolve().parents[1] / "webapp" / "app.py"
+    at = AppTest.from_file(app_path, default_timeout=30)
     for slug, marker in cases.items():
         at._page_hash = calc_hash(slug)
         at.run()

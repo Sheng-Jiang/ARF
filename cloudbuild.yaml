@@ -29,7 +29,7 @@ steps:
       - --min-instances=0
       - --max-instances=1
       - --allow-unauthenticated
-      # The CIO page imports pandas/plotly/ai-hedge-fund and runs an in-memory
+      # The CIO page imports pandas/plotly/arf.fund and runs an in-memory
       # replay; 512Mi left too little headroom for concurrent requests.
       - --memory=1Gi
       - --cpu=1

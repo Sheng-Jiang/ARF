@@ -1,7 +1,7 @@
 """AI CIO replay engine.
 
 The cockpit does not invent a portfolio: it replays the ARF mandate over the
-US leg with the same engine `aihf backtest` uses, then reads the last
+US leg with the native `arf.fund` engine, then reads the last
 `SessionRecord` to build the book, the pending orders and the scorecard.
 
 This module is deliberately Streamlit-free so it can be unit-tested and run
@@ -17,20 +17,18 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from hedge_fund.backtesting import FundBacktestResult, backtest_fund
-from hedge_fund.data.models import (
-    CompanyFacts,
-    CompanyNews,
-    Earnings,
-    EarningsRecord,
-    FinancialMetrics,
-    InsiderTrade,
+
+from arf.fund import (
+    ALPHA_MODEL_REGISTRY,
+    Fund,
+    FundBacktestResult,
     Price,
     PriceSnapshot,
+    Scorecard,
+    backtest_fund,
+    load_spec,
+    score,
 )
-from hedge_fund.fund import Fund, load_spec
-from hedge_fund.scorecard import Scorecard, score
-from hedge_fund.signals import ALPHA_MODEL_REGISTRY
 
 LAYER_LABELS = {
     "L1": "L1 能源与算力中心",
@@ -55,13 +53,13 @@ def default_mandate_path() -> Path:
 
 
 class PreloadedDataClient:
-    """A DataClient that serves prices already read from ARF's DuckDB.
+    """A `PriceClient` that serves prices already read from ARF's DuckDB.
 
     The webapp cannot open its own read-only DuckDB connection while it holds
     the shared read-write one, and a replay asks for a rolling window on every
     session. Preloading the frames once and slicing them in memory avoids both
-    problems. Fundamental/news methods return empty because the ARF mandate
-    only staffs the quant `arf` model.
+    problems. It satisfies `arf.fund.PriceClient` (`get_prices` and
+    `get_snapshot`).
     """
 
     def __init__(self, prices: dict[str, pd.DataFrame]) -> None:
@@ -115,43 +113,6 @@ class PreloadedDataClient:
             return None
         last = bars[-1]
         return PriceSnapshot(ticker=ticker.strip().upper(), price=last.close, time=last.time)
-
-    def get_financial_metrics(
-        self, ticker: str, end_date: str, period: str = "ttm", limit: int = 10
-    ) -> list[FinancialMetrics]:
-        return []
-
-    def get_news(
-        self,
-        ticker: str,
-        end_date: str,
-        start_date: str | None = None,
-        limit: int = 1000,
-    ) -> list[CompanyNews]:
-        return []
-
-    def get_insider_trades(
-        self,
-        ticker: str,
-        end_date: str,
-        start_date: str | None = None,
-        limit: int = 1000,
-    ) -> list[InsiderTrade]:
-        return []
-
-    def get_company_facts(self, ticker: str) -> CompanyFacts | None:
-        return None
-
-    def get_earnings(self, ticker: str) -> Earnings | None:
-        return None
-
-    def get_earnings_history(
-        self, ticker: str, limit: int = 12
-    ) -> list[EarningsRecord]:
-        return []
-
-    def get_market_cap(self, ticker: str, end_date: str) -> float | None:
-        return None
 
 
 @dataclass
@@ -282,7 +243,7 @@ def build_cockpit(
             mark = decision.marks.get(ticker) or last.marks.get(ticker)
             if not mark:
                 continue
-            target = round(weight * last.nav / mark)
+            target = int(weight * last.nav / mark)
             delta = target - last.positions.get(ticker, 0)
             if delta == 0:
                 continue
