@@ -252,6 +252,17 @@ def _is_true(val: object) -> bool:
     return bool(val) if pd.notna(val) else False
 
 
+def top5_display_df(leg_df: pd.DataFrame) -> pd.DataFrame:
+    """Top-5 ARF rows formatted as all-string display columns for ``st.dataframe``."""
+    top = leg_df.sort_values("arf", ascending=False, na_position="last").head(5)[
+        ["ticker", "name", "decile", "arf", "froth_flag"]
+    ].copy()
+    top["D"] = top["decile"].apply(lambda d: f"D{int(d)}" if pd.notna(d) else "—")
+    top["ARF"] = top["arf"].apply(lambda v: f"{float(v):.1f}" if pd.notna(v) else "—")
+    top["★"] = top["froth_flag"].apply(lambda f: "★" if (pd.notna(f) and bool(f)) else "")
+    return top[["ticker", "name", "D", "ARF", "★"]]
+
+
 def _row_style(row: pd.Series) -> list[str]:
     d = row.get("_decile")
     froth = _is_true(row.get("_froth", False))

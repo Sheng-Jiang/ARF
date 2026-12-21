@@ -256,6 +256,23 @@ def _is_nan(x: object) -> bool:
         return True
 
 
+def _num_or(value: object, default: float) -> float:
+    """Coerce ``value`` to float, returning ``default`` when null/NA/non-numeric.
+
+    Unlike ``value or default``, this treats ``0.0`` as a real value and
+    tolerates ``pd.NA`` without raising ``TypeError: boolean value of NA``.
+    """
+    try:
+        if pd.isna(value):
+            return default
+    except (TypeError, ValueError):
+        return default
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
 # ── ARF combination ───────────────────────────────────────────────────────────
 
 def decile_assignment(arf_value: float) -> int:
@@ -352,9 +369,9 @@ def compute_arf(
                 return False
             return froth_flag(
                 int(d),
-                float(row.get("roe") or 1.0),
+                _num_or(row.get("roe"), 1.0),
                 w,
-                float(row.get("ps_ratio") or 0.0),
+                _num_or(row.get("ps_ratio"), 0.0),
             )
 
         leg_df["froth_flag"] = leg_df.apply(_froth, axis=1)

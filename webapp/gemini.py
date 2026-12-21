@@ -70,8 +70,11 @@ def _factor_line(row: pd.Series) -> str:
 
     def f(k: str, fmt: str = "{:.1f}") -> str:
         v = row.get(k)
-        if v is None or (isinstance(v, float) and pd.isna(v)):
-            return "?"
+        try:
+            if v is None or pd.isna(v):
+                return "?"
+        except (TypeError, ValueError):
+            pass
         try:
             return fmt.format(float(v))
         except (TypeError, ValueError):
@@ -706,17 +709,31 @@ def generate_narrative_technical_report(
     from google.genai import types
     
     profit_ratio, avg_cost, c90_min, c90_max, c70_min, c70_max = chip_metrics
-    
+
+    def _fmt_prompt_num(k: str, spec: str = ".1f", suffix: str = "", scale: float = 1.0) -> str:
+        v = arf_row.get(k)
+        try:
+            if v is None or pd.isna(v):
+                return "N/A"
+            return f"{float(v) * scale:{spec}}{suffix}"
+        except (TypeError, ValueError):
+            return "N/A"
+
+    froth_val = arf_row.get("froth_flag", False)
+    froth_txt = (
+        "N/A" if pd.isna(froth_val) else str(bool(froth_val))
+    )
+
     # Format data blocks for the prompt
     arf_block = (
-        f"ARF Score: {arf_row.get('arf', 'N/A'):.1f} (Decile: D{arf_row.get('decile', 'N/A')})\n"
-        f"E_score (Exposure): {arf_row.get('e_score', 'N/A'):.1f}\n"
-        f"V_score (Valuation Stretch): {arf_row.get('v_score', 'N/A'):.1f}\n"
-        f"Forward P/E: {arf_row.get('forward_pe', 'N/A')}\n"
-        f"P/S Ratio: {arf_row.get('ps_ratio', 'N/A')}\n"
-        f"ROE: {arf_row.get('roe', 0.0)*100:.1f}%\n"
-        f"Revenue YoY Growth: {arf_row.get('revenue_yoy_growth', 0.0)*100:.1f}%\n"
-        f"Froth Flag: {arf_row.get('froth_flag', False)}"
+        f"ARF Score: {_fmt_prompt_num('arf')} (Decile: D{_fmt_prompt_num('decile', '.0f')})\n"
+        f"E_score (Exposure): {_fmt_prompt_num('e_score')}\n"
+        f"V_score (Valuation Stretch): {_fmt_prompt_num('v_score')}\n"
+        f"Forward P/E: {_fmt_prompt_num('forward_pe')}\n"
+        f"P/S Ratio: {_fmt_prompt_num('ps_ratio')}\n"
+        f"ROE: {_fmt_prompt_num('roe', suffix='%', scale=100.0)}\n"
+        f"Revenue YoY Growth: {_fmt_prompt_num('revenue_yoy_growth', suffix='%', scale=100.0)}\n"
+        f"Froth Flag: {froth_txt}"
     )
     
     tech_block = (

@@ -103,8 +103,15 @@ def _quant_snapshot(quant_profile: dict) -> QuantFactorSnapshot:
     """
     data = dict(quant_profile)
     for key, val in list(data.items()):
-        if not isinstance(val, (list, dict, tuple, set)) and pd.isna(val):
-            data[key] = None
+        # Skip containers/arrays: pd.isna() returns an array for those and its
+        # truthiness would raise "truth value is ambiguous".
+        if isinstance(val, (list, dict, tuple, set)) or hasattr(val, "__array__"):
+            continue
+        try:
+            if pd.isna(val):
+                data[key] = None
+        except (TypeError, ValueError):
+            pass
     for field in ("froth_flag", "ma_bullish"):
         if data.get(field) is None:
             data[field] = False
