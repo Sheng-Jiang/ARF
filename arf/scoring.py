@@ -292,6 +292,82 @@ def froth_flag(
     return decile == 1 and roe < cost_of_equity and ps_ratio > 25
 
 
+def _opt_float(value: object) -> float | None:
+    """Coerce value to finite float, or None when null/NA/non-numeric."""
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        return None
+    try:
+        f = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def compute_net_debt_to_ebitda(
+    total_debt: object,
+    total_cash: object,
+    ebitda: object,
+) -> float | None:
+    """(Total Debt − Total Cash) / EBITDA; returns +inf for positive net debt on EBITDA ≤ 0."""
+    debt = _opt_float(total_debt)
+    ebitda_f = _opt_float(ebitda)
+    if debt is None or ebitda_f is None:
+        return None
+    cash = _opt_float(total_cash) or 0.0
+    net_debt = debt - cash
+    if ebitda_f > 0:
+        return net_debt / ebitda_f
+    if net_debt > 0:
+        return float("inf")
+    return None
+
+
+def compute_interest_coverage(
+    operating_income: object,
+    interest_expense: object,
+) -> float | None:
+    """GAAP Operating Income / |Interest Expense|; None when missing or zero interest."""
+    op_inc = _opt_float(operating_income)
+    int_exp = _opt_float(interest_expense)
+    if op_inc is None or int_exp is None or abs(int_exp) <= 0:
+        return None
+    return op_inc / abs(int_exp)
+
+
+def solvency_stress_flag(
+    net_debt_to_ebitda: float | None,
+    interest_coverage: float | None,
+    free_cash_flow: object = None,
+    total_debt: object = None,
+    off_balance_sheet_stress: bool = False,
+) -> bool:
+    """True iff at least 2 of 3 Eco-Mesh solvency stress triggers fire:
+
+    1. Net Debt / EBITDA > 4.5×
+    2. Operating Income / Interest Expense < 2.0×
+    3. Off-balance-sheet SPV/RVG stress, OR negative FCF with >$5B debt
+    """
+    c1 = (
+        net_debt_to_ebitda is not None
+        and not pd.isna(net_debt_to_ebitda)
+        and net_debt_to_ebitda > 4.5
+    )
+    c2 = (
+        interest_coverage is not None
+        and not pd.isna(interest_coverage)
+        and interest_coverage < 2.0
+    )
+    fcf = _opt_float(free_cash_flow)
+    debt = _opt_float(total_debt)
+    c3 = bool(off_balance_sheet_stress) or (
+        fcf is not None and fcf < 0 and debt is not None and debt > 5e9
+    )
+    return (int(c1) + int(c2) + int(c3)) >= 2
+
+
 def compute_arf(
     df: pd.DataFrame,
     wacc_us: float = 0.10,
@@ -375,6 +451,33 @@ def compute_arf(
             )
 
         leg_df["froth_flag"] = leg_df.apply(_froth, axis=1)
+
+        # Deterministic Eco-Mesh Solvency Stress Flag (S-Flag): never alters
+        # E_score, V_score, ARF, decile, or froth_flag.
+        nd_list: list[float | None] = []
+        cov_list: list[float | None] = []
+        sflag_list: list[bool] = []
+        for _, row in leg_df.iterrows():
+            nd_raw = compute_net_debt_to_ebitda(
+                row.get("total_debt"), row.get("total_cash"), row.get("ebitda")
+            )
+            cov = compute_interest_coverage(
+                row.get("operating_income"), row.get("interest_expense")
+            )
+            obs = row.get("off_balance_sheet_stress", False)
+            sflag = solvency_stress_flag(
+                nd_raw,
+                cov,
+                free_cash_flow=row.get("free_cash_flow"),
+                total_debt=row.get("total_debt"),
+                off_balance_sheet_stress=bool(obs) if pd.notna(obs) else False,
+            )
+            nd_list.append(nd_raw if (nd_raw is not None and math.isfinite(nd_raw)) else None)
+            cov_list.append(cov if (cov is not None and math.isfinite(cov)) else None)
+            sflag_list.append(sflag)
+        leg_df["net_debt_to_ebitda"] = nd_list
+        leg_df["interest_coverage"] = cov_list
+        leg_df["solvency_stress_flag"] = sflag_list
         result_frames.append(leg_df)
 
     # Non-scored rows pass through (Pre-IPO, watchlist, unknown cohorts).
@@ -389,8 +492,10 @@ def compute_arf(
     if other_mask.any():
         other_df = df[other_mask].copy()
         for col in ("e_score", "v_score", "arf", "decile", "froth_flag",
+                    "net_debt_to_ebitda", "interest_coverage",
                     "implied_growth", "implied_growth_gap"):
             other_df[col] = None
+        other_df["solvency_stress_flag"] = False
         result_frames.append(other_df)
 
     if not result_frames:

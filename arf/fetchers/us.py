@@ -28,6 +28,22 @@ def _to_naive(ts: pd.Timestamp) -> pd.Timestamp:
     return ts.tz_localize(None) if ts.tzinfo is not None else ts
 
 
+def _extract_income_line(income: pd.DataFrame | None, labels: tuple[str, ...]) -> float | None:
+    """Return the most recent non-null value for the first matching income-statement row."""
+    if income is None or income.empty:
+        return None
+    for label in labels:
+        if label not in income.index:
+            continue
+        series = income.loc[label].dropna()
+        if series.empty:
+            continue
+        val = _safe(series.sort_index(ascending=False).iloc[0])
+        if val is not None:
+            return val
+    return None
+
+
 @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
 def _yf_fetch(ticker: str) -> tuple[dict, yf.Ticker]:
     """Fetch yfinance info dict and return it alongside the Ticker object."""
@@ -133,7 +149,25 @@ def fetch_us(entry: UniverseEntry, as_of: date) -> StockData:
         result.revenue_ttm = _safe(info.get("totalRevenue"))
         result.revenue_yoy_growth = _safe(info.get("revenueGrowth"))
         result.gross_margin = _safe(info.get("grossMargins"))
-        result.operating_income = _safe(info.get("operatingIncome") or info.get("operatingCashflow"))
+        result.operating_income = _safe(info.get("operatingIncome"))
+        result.total_debt = _safe(info.get("totalDebt"))
+        result.total_cash = _safe(info.get("totalCash"))
+        result.ebitda = _safe(info.get("ebitda"))
+        try:
+            income = t.income_stmt
+            int_exp = _extract_income_line(
+                income, ("Interest Expense", "Interest Expense Non Operating")
+            )
+            if int_exp is not None:
+                result.interest_expense = abs(int_exp)
+            if result.operating_income is None:
+                result.operating_income = _extract_income_line(
+                    income, ("Operating Income", "EBIT")
+                )
+        except Exception as exc:
+            log.debug("income_stmt solvency extract failed for %s: %s", entry.ticker, exc)
+        if result.operating_income is None:
+            result.operating_income = _safe(info.get("operatingCashflow"))
         result.net_income = _safe(info.get("netIncomeToCommon"))
         result.free_cash_flow = _safe(info.get("freeCashflow"))
         result.total_equity = _safe(info.get("bookValue"))

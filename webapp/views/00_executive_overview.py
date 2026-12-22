@@ -38,6 +38,8 @@ with st.expander(tr("📖 如何解读ARF分数", "📖 How to Interpret ARF Fac
 
 **★ Froth Circuit Breaker Warning**: Triggered when a stock simultaneously lands in **D1 + ROE < Cost of Equity + P/S > 25**.
 
+**⚠ Solvency Stress Flag (S-Flag)**: Triggered when **any 2 of 3** debt/liquidity stress conditions fire: `(Net Debt / EBITDA > 4.5×)`, `(Operating Income / Interest Expense < 2.0×)`, or `(negative FCF with >$5B debt / off-balance-sheet SPV/RVG stress)`.
+
 > **Note**: ARF is a *relative* ranking metric — it measures valuation stretch within the leg, not absolute overvaluation. A D1 stock will not necessarily fall; it means its price embeds the largest AI-narrative premium.
 """)
     else:
@@ -58,6 +60,8 @@ with st.expander(tr("📖 如何解读ARF分数", "📖 How to Interpret ARF Fac
 - 🟢 **D8–D10**：相对于AI敞口，估值处于合理或低估区间
 
 **★ 泡沫预警**：同时满足 D1 + ROE < WACC + P/S > 25 三重条件，为极端高估的强烈信号。
+
+**⚠ 偿付压力标识（S-Flag）**：同时满足以下三项中的任意两项即触发：`净债务 / EBITDA > 4.5×`、`营业利润 / 利息支出 < 2.0×`、`自由现金流为负且总债务 > 50 亿美元（或存在重大表外 SPV / RVG 担保敞口）`。
 
 > **注意**：ARF 是相对排名指标，衡量的是板块内部的相对估值拉伸，而非绝对高估。D1 股票不代表必然下跌，但意味着其定价中包含了最高比例的 AI 叙事溢价。
 """)
@@ -100,16 +104,27 @@ d1_us = int((us["decile"] == 1).sum()) if len(us) else 0
 d1_china = int((china["decile"] == 1).sum()) if len(china) else 0
 froth_us = int((us["froth_flag"] == True).sum()) if len(us) else 0  # noqa: E712
 froth_china = int((china["froth_flag"] == True).sum()) if len(china) else 0  # noqa: E712
+sflag_us = (
+    int((us["solvency_stress_flag"] == True).sum())  # noqa: E712
+    if ("solvency_stress_flag" in us.columns and len(us))
+    else 0
+)
+sflag_china = (
+    int((china["solvency_stress_flag"] == True).sum())  # noqa: E712
+    if ("solvency_stress_flag" in china.columns and len(china))
+    else 0
+)
 total = len(scored_df)
 scored = int(scored_df["arf"].notna().sum())
 
 if is_en:
     _metrics = [
         ("🇺🇸 US D1 Count", d1_us, "Stocks with highest valuation stretch in US leg"),
-        ("🇺🇸 US Froth Warnings ★", froth_us, "D1 + ROE < WACC + P/S > 25"),
+        ("🇺🇸 US Froth ★", froth_us, "D1 + ROE < WACC + P/S > 25"),
         ("🇨🇳 China D1 Count", d1_china, "Stocks with highest valuation stretch in China leg"),
-        ("🇨🇳 China Froth Warnings ★", froth_china, "D1 + ROE < WACC + P/S > 25"),
-        ("Scored Tickers", f"{scored}/{total}", None),
+        ("🇨🇳 China Froth ★", froth_china, "D1 + ROE < WACC + P/S > 25"),
+        ("⚠ S-Flag / Scored", f"{sflag_us + sflag_china} · {scored}/{total}",
+         f"Solvency Stress Flag: US {sflag_us}, China {sflag_china}"),
     ]
 else:
     _metrics = [
@@ -117,7 +132,8 @@ else:
         ("🇺🇸 美股泡沫预警 ★", froth_us, "D1 + ROE < WACC + P/S > 25"),
         ("🇨🇳 中股 D1 数量", d1_china, "中股中估值拉伸最大的股票数量"),
         ("🇨🇳 中股泡沫预警 ★", froth_china, "D1 + ROE < WACC + P/S > 25"),
-        ("已评分股票数", f"{scored}/{total}", None),
+        ("⚠ S-Flag / 已评分", f"{sflag_us + sflag_china} · {scored}/{total}",
+         f"偿付压力标识：美股 {sflag_us}，中股 {sflag_china}"),
     ]
 
 _per_row = 2 if is_mobile() else 5

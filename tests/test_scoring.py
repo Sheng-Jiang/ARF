@@ -623,3 +623,65 @@ class TestComputeArfCohort:
         assert result["arf"].notna().all()
         assert result["decile"].notna().all()
 
+
+class TestSolvencyStressFlag:
+    def test_net_debt_to_ebitda_cases(self):
+        from arf.scoring import compute_net_debt_to_ebitda
+
+        assert compute_net_debt_to_ebitda(100, 20, 16) == pytest.approx(5.0)
+        assert compute_net_debt_to_ebitda(10, 50, 20) == pytest.approx(-2.0)
+        assert compute_net_debt_to_ebitda(100, 0, -5) == float("inf")
+        assert compute_net_debt_to_ebitda(10, 50, -5) is None
+        assert compute_net_debt_to_ebitda(pd.NA, 10, 10) is None
+        assert compute_net_debt_to_ebitda(10, pd.NA, 10) == pytest.approx(1.0)
+        assert compute_net_debt_to_ebitda(10, 10, pd.NA) is None
+
+    def test_interest_coverage_cases(self):
+        from arf.scoring import compute_interest_coverage
+
+        assert compute_interest_coverage(100, -25) == pytest.approx(4.0)
+        assert compute_interest_coverage(10, 40) == pytest.approx(0.25)
+        assert compute_interest_coverage(100, 0) is None
+        assert compute_interest_coverage(pd.NA, 10) is None
+        assert compute_interest_coverage(10, pd.NA) is None
+
+    def test_solvency_flag_two_of_three_rule(self):
+        from arf.scoring import solvency_stress_flag
+
+        # Healthy NVDA-like balance sheet (0/3)
+        assert solvency_stress_flag(-0.5, 40.0, free_cash_flow=60e9, total_debt=10e9) is False
+        # Only leverage > 4.5x (1/3)
+        assert solvency_stress_flag(5.0, 5.0, free_cash_flow=1e9, total_debt=10e9) is False
+        # Leverage + coverage (2/3, CoreWeave-like stress)
+        assert solvency_stress_flag(6.0, 0.25, free_cash_flow=1e9, total_debt=10e9) is True
+        # Coverage + negative FCF with >$5B debt (2/3)
+        assert solvency_stress_flag(3.0, 1.2, free_cash_flow=-2e9, total_debt=8e9) is True
+        # Leverage + off-balance-sheet stress (2/3)
+        assert solvency_stress_flag(4.8, 3.0, off_balance_sheet_stress=True) is True
+        # All 3 triggered (3/3)
+        assert solvency_stress_flag(float("inf"), 0.5, free_cash_flow=-1e9, total_debt=9e9) is True
+        # pd.NA inputs safely evaluate to False
+        assert solvency_stress_flag(pd.NA, pd.NA, free_cash_flow=pd.NA, total_debt=pd.NA) is False  # type: ignore[arg-type]
+
+    def test_compute_arf_populates_sflag_without_altering_scores(self):
+        base = _make_arf_df(4)
+        base["free_cash_flow"] = [-3e9, 40e9, 5e9, 5e9]
+        baseline = compute_arf(base.copy(), wacc_us=0.10, wacc_china=0.12)
+
+        stressed = base.copy()
+        stressed["total_debt"] = [40e9, 5e9, 2e9, 1e9]
+        stressed["total_cash"] = [2e9, 20e9, 1e9, 1e9]
+        stressed["ebitda"] = [5e9, 50e9, 10e9, 10e9]
+        stressed["operating_income"] = [1e9, 45e9, 8e9, 8e9]
+        stressed["interest_expense"] = [4e9, 1e9, 1e9, 1e9]
+
+        res = compute_arf(stressed, wacc_us=0.10, wacc_china=0.12)
+        assert list(res["e_score"]) == list(baseline["e_score"])
+        assert list(res["arf"]) == list(baseline["arf"])
+        assert list(res["decile"]) == list(baseline["decile"])
+        assert bool(res.iloc[0]["solvency_stress_flag"]) is True
+        assert bool(res.iloc[1]["solvency_stress_flag"]) is False
+        assert res.iloc[0]["net_debt_to_ebitda"] == pytest.approx(7.6)
+        assert res.iloc[0]["interest_coverage"] == pytest.approx(0.25)
+
+

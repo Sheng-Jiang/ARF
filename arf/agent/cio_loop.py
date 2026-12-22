@@ -67,8 +67,9 @@ def _load_latest_snapshots(conn: Any, as_of: date) -> pd.DataFrame:
     snap_df = conn.execute(
         """
         SELECT ticker, name, leg, layer, price, market_cap_usd, free_cash_flow,
-               eps_2yr_cagr, revenue_yoy_growth, roe, froth_flag, decile, ps_ratio,
-               financial_fx_usd, fx_rate_usd, implied_growth, v_score, e_score, arf
+               eps_2yr_cagr, revenue_yoy_growth, roe, froth_flag, solvency_stress_flag,
+               decile, ps_ratio, financial_fx_usd, fx_rate_usd, implied_growth,
+               v_score, e_score, arf
         FROM snapshots
         WHERE as_of_date = (SELECT MAX(as_of_date) FROM snapshots WHERE as_of_date <= ?)
         """,
@@ -80,8 +81,9 @@ def _load_latest_snapshots(conn: Any, as_of: date) -> pd.DataFrame:
             conn.execute(
                 """
                 SELECT ticker, name, leg, layer, price, market_cap_usd, free_cash_flow,
-                       eps_2yr_cagr, revenue_yoy_growth, roe, froth_flag, decile, ps_ratio,
-                       financial_fx_usd, fx_rate_usd, implied_growth, v_score, e_score, arf
+                       eps_2yr_cagr, revenue_yoy_growth, roe, froth_flag, solvency_stress_flag,
+                       decile, ps_ratio, financial_fx_usd, fx_rate_usd, implied_growth,
+                       v_score, e_score, arf
                 FROM snapshots
                 WHERE as_of_date <= ?
                 ORDER BY as_of_date DESC
@@ -175,6 +177,13 @@ def evaluate_cio_gates(
             "G3 Froth Flag triggered (D1 bubble + ROE < WACC + P/S > 25)",
         )
 
+    # G3b: Solvency Stress Circuit Breaker (S-Flag)
+    if _is_true(row.get("solvency_stress_flag")):
+        return (
+            GateVerdict.BLOCKED_SOLVENCY,
+            "G3b Solvency Stress Flag triggered (S-Flag: leverage/coverage/cash-burn stress)",
+        )
+
     # G2: WACC Hurdle Gate (negative ROE or below-WACC ROE with stretched multiples)
     leg = str(row.get("leg") or "US")
     wacc = 0.10 if leg == "US" else 0.12
@@ -215,6 +224,12 @@ def default_kill_conditions_for_row(row: dict[str, Any]) -> list[KillCondition]:
             operator="==",
             threshold=True,
             description="Froth bubble circuit breaker",
+        ),
+        KillCondition(
+            metric="solvency_stress_flag",
+            operator="==",
+            threshold=True,
+            description="Solvency stress circuit breaker (S-Flag)",
         ),
         KillCondition(
             metric="expected_beat_pct",

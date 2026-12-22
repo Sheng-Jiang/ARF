@@ -243,9 +243,9 @@ def test_kill_condition_evaluation():
 
     # 10. Default kill conditions for row
     defaults = default_kill_conditions_for_row({})
-    assert len(defaults) == 4
+    assert len(defaults) == 5
     metrics = {c.metric for c in defaults}
-    assert metrics == {"froth_flag", "expected_beat_pct", "roe", "chip_profit_ratio"}
+    assert metrics == {"froth_flag", "solvency_stress_flag", "expected_beat_pct", "roe", "chip_profit_ratio"}
 
 
 def test_scan_material_deltas(cio_test_db):
@@ -325,10 +325,25 @@ def test_evaluate_cio_gates_froth_hurdle_and_g_star_divergence():
     # G1–G4 All Passed
     v, msg = evaluate_cio_gates({
         "price": 120.0, "market_cap_usd": 3e12, "froth_flag": False,
+        "solvency_stress_flag": False,
         "leg": "US", "roe": 0.90, "v_score": 48.0, "implied_growth": 0.12,
     })
     assert v == GateVerdict.PASSED
     assert "Passed G1-G4" in msg
+
+    # G3b Solvency Stress Flag (S-Flag) blocks leveraged names
+    v, msg = evaluate_cio_gates({
+        "price": 40.0, "market_cap_usd": 2e10, "froth_flag": False,
+        "solvency_stress_flag": True,
+        "leg": "US", "roe": 0.15, "v_score": 40.0, "implied_growth": 0.10,
+    })
+    assert v == GateVerdict.BLOCKED_SOLVENCY
+    assert "S-Flag" in msg
+
+    from arf.agent.cio_loop import default_kill_conditions_for_row
+
+    cond_metrics = {c.metric for c in default_kill_conditions_for_row({})}
+    assert "solvency_stress_flag" in cond_metrics
 
 
 def test_simulate_supply_chain_shock(cio_test_db):

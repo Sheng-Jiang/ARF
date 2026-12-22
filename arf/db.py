@@ -35,6 +35,11 @@ CREATE TABLE IF NOT EXISTS snapshot_revisions (
     revenue_yoy_growth      DOUBLE,
     gross_margin            DOUBLE,
     roe                     DOUBLE,
+    operating_income        DOUBLE,
+    total_debt              DOUBLE,
+    total_cash              DOUBLE,
+    ebitda                  DOUBLE,
+    interest_expense        DOUBLE,
     free_cash_flow          DOUBLE,
     net_income_excl_nr      DOUBLE,
     -- forward estimates
@@ -52,6 +57,9 @@ CREATE TABLE IF NOT EXISTS snapshot_revisions (
     arf                     DOUBLE,
     decile                  INTEGER,
     froth_flag              BOOLEAN,
+    net_debt_to_ebitda      DOUBLE,
+    interest_coverage       DOUBLE,
+    solvency_stress_flag    BOOLEAN,
     implied_growth          DOUBLE,
     implied_growth_gap      DOUBLE,
     -- metadata
@@ -438,6 +446,14 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "cohort": "TEXT",
         "financial_currency": "TEXT",
         "financial_fx_usd": "DOUBLE",
+        "operating_income": "DOUBLE",
+        "total_debt": "DOUBLE",
+        "total_cash": "DOUBLE",
+        "ebitda": "DOUBLE",
+        "interest_expense": "DOUBLE",
+        "net_debt_to_ebitda": "DOUBLE",
+        "interest_coverage": "DOUBLE",
+        "solvency_stress_flag": "BOOLEAN",
     },
 }
 
