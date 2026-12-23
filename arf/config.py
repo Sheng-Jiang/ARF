@@ -27,6 +27,9 @@ class UniverseEntry(BaseModel):
     pool: str | None = None           # active quarter id, e.g. "2026Q3"
     listed_at: date | None = None     # first public listing date
     themes: list[Theme] = Field(default_factory=list)
+    # Manual S-Flag input: material off-balance-sheet SPV/RVG guarantees that
+    # are not captured by the statement-based solvency ratios.
+    off_balance_sheet_stress: bool = False
 
     @field_validator("listed_at", mode="before")
     @classmethod

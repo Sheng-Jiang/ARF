@@ -684,4 +684,26 @@ class TestSolvencyStressFlag:
         assert res.iloc[0]["net_debt_to_ebitda"] == pytest.approx(7.6)
         assert res.iloc[0]["interest_coverage"] == pytest.approx(0.25)
 
+    def test_compute_arf_converts_debt_to_usd_for_cash_burn_trigger(self):
+        """Trigger 3's $5B threshold is USD; reporting-currency debt must be
+        converted with financial_fx_usd before comparing."""
+        base = _make_arf_df(2)
+        # Row 0: TWD 30B debt with fx 32 → ~$0.94B; row 1: CNY 40B at 7.2 → ~$5.6B.
+        df = base.copy()
+        df["total_debt"] = [30e9, 40e9]
+        df["total_cash"] = [0.0, 0.0]
+        df["ebitda"] = [20e9, 20e9]               # ND/EBITDA 1.5 / 2.0 → c1 off
+        df["operating_income"] = [1e9, 1e9]       # coverage 0.25 → c2 on
+        df["interest_expense"] = [4e9, 4e9]
+        df["free_cash_flow"] = [-1e9, -1e9]       # negative FCF
+        df["financial_fx_usd"] = [32.0, 7.2]
+        df["fx_rate_usd"] = [1.0, 7.2]
+
+        res = compute_arf(df, wacc_us=0.10, wacc_china=0.12)
+
+        # Row 0: debt < $5B → only coverage fires → 1/3 → no S-Flag.
+        assert bool(res.iloc[0]["solvency_stress_flag"]) is False
+        # Row 1: debt > $5B → coverage + cash-burn → 2/3 → S-Flag.
+        assert bool(res.iloc[1]["solvency_stress_flag"]) is True
+
 

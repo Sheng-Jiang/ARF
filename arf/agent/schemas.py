@@ -115,6 +115,7 @@ class QuantFactorSnapshot(BaseModel):
     e_score: float | None = None
     v_score: float | None = None
     froth_flag: bool = False
+    solvency_stress_flag: bool = False
     roe: float | None = None
     forward_pe: float | None = None
     ps_ratio: float | None = None

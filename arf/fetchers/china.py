@@ -12,7 +12,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 from arf.config import UniverseEntry
 from arf.fetchers.base import StockData
 from arf.fetchers.fx import get_fx_rates
-from arf.fetchers.us import calculate_ev_sales_5yr_percentile
+from arf.fetchers.us import calculate_ev_sales_5yr_percentile, populate_solvency_inputs
 
 log = logging.getLogger(__name__)
 
@@ -64,9 +64,17 @@ def _pct_to_decimal(val: float | None) -> float | None:
 
 
 def _fetch_a_share(entry: UniverseEntry, as_of: date) -> StockData:
-    """Fetch A-share data from Baostock (works outside China, no API token needed)."""
+    """Fetch A-share data from Baostock (works outside China, no API token needed).
+
+    Solvency inputs (total_debt, total_cash, ebitda, interest_expense,
+    operating_income) are not exposed by Baostock's free tier, so A-share rows
+    keep them NULL and never trip the S-Flag. HK/ADR names get them from
+    yfinance via ``populate_solvency_inputs`` in ``_fetch_hk_or_adr``.
+    """
+    fx_cny = get_fx_rates()["CNY"]
     result = StockData(ticker=entry.ticker, as_of_date=as_of, currency="CNY",
-                       fx_rate_usd=get_fx_rates()["CNY"])
+                       fx_rate_usd=fx_cny, financial_currency="CNY",
+                       financial_fx_usd=fx_cny)
     code = _bs_code(entry.ticker)
 
     with _bs_lock:
@@ -262,8 +270,11 @@ def _fetch_hk_or_adr(entry: UniverseEntry, as_of: date) -> StockData:
         result.ev_sales = _safe(info.get("enterpriseToRevenue"))
         result.data_source = "yfinance"
 
-        # Calculate EV/Sales 5-year percentile
         t = yf.Ticker(entry.ticker)
+        # S-Flag balance-sheet inputs, in reporting currency (see scoring).
+        populate_solvency_inputs(result, info, t, entry.ticker)
+
+        # Calculate EV/Sales 5-year percentile
         ev_pct = calculate_ev_sales_5yr_percentile(t, info)
         if ev_pct is not None:
             result.ev_sales_5yr_percentile = ev_pct

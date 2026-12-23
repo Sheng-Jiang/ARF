@@ -51,7 +51,7 @@ def get_stock_quant_profile(
         SELECT 
             s.ticker, s.name, s.leg, s.layer, s.as_of_date,
             s.price, s.market_cap_usd, s.arf, s.decile,
-            s.e_score, s.v_score, s.froth_flag,
+            s.e_score, s.v_score, s.froth_flag, s.solvency_stress_flag,
             s.roe, s.forward_pe, s.ps_ratio, s.gross_margin,
             s.revenue_yoy_growth, s.implied_growth, s.implied_growth_gap,
             t.technical_score, t.chip_profit_ratio, t.chip_avg_cost,
@@ -68,7 +68,7 @@ def get_stock_quant_profile(
             SELECT 
                 s.ticker, s.name, s.leg, s.layer, s.as_of_date,
                 s.price, s.market_cap_usd, s.arf, s.decile,
-                s.e_score, s.v_score, s.froth_flag,
+                s.e_score, s.v_score, s.froth_flag, s.solvency_stress_flag,
                 s.roe, s.forward_pe, s.ps_ratio, s.gross_margin,
                 s.revenue_yoy_growth, s.implied_growth, s.implied_growth_gap,
                 t.technical_score, t.chip_profit_ratio, t.chip_avg_cost,

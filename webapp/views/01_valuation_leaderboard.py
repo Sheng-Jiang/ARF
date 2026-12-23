@@ -10,6 +10,7 @@ import streamlit as st
 
 from arf.config import get_theme, load_universe
 from webapp.data import (
+    UNIVERSE_PATH,
     list_pool_ids,
     load_pool_changes,
     load_pool_membership,
@@ -280,7 +281,16 @@ def render_pool() -> None:
 
 def render_themes() -> None:
     """ARF v2.0 三极主题观察篮子（AI 生物医药 / 欧洲卡脖子 / Agentic Cyber / 一级观察）。"""
-    universe = load_universe(Path("config/universe.yaml"))
+    try:
+        universe = load_universe(UNIVERSE_PATH)
+    except Exception as exc:  # noqa: BLE001 — a broken config must not crash the page
+        st.warning(
+            tr(
+                f"无法加载标的池配置 {UNIVERSE_PATH}：{exc}",
+                f"Unable to load universe config {UNIVERSE_PATH}: {exc}",
+            )
+        )
+        return
     theme_options = [
         ("all", tr("全部主题", "All Themes")),
         ("ai_biopharma", tr("🧬 AI 生物医药与湿实验", "🧬 AI Biopharma & Wet-Lab")),

@@ -337,6 +337,23 @@ def compute_interest_coverage(
     return op_inc / abs(int_exp)
 
 
+def _reporting_to_usd(row: pd.Series, value: object) -> float | None:
+    """Convert a reporting-currency amount on ``row`` to USD.
+
+    Uses the reporting-currency rate (``financial_fx_usd``) — the same basis
+    as ``_local_market_cap`` — then falls back to the trading rate, then 1.0.
+    """
+    amount = _opt_float(value)
+    if amount is None:
+        return None
+    fx = (
+        _valid_fx(row.get("financial_fx_usd"))
+        or _valid_fx(row.get("fx_rate_usd"))
+        or 1.0
+    )
+    return amount / fx
+
+
 def solvency_stress_flag(
     net_debt_to_ebitda: float | None,
     interest_coverage: float | None,
@@ -348,7 +365,10 @@ def solvency_stress_flag(
 
     1. Net Debt / EBITDA > 4.5×
     2. Operating Income / Interest Expense < 2.0×
-    3. Off-balance-sheet SPV/RVG stress, OR negative FCF with >$5B debt
+    3. Off-balance-sheet SPV/RVG stress (manual flag), OR negative FCF with >$5B debt
+
+    ``total_debt`` must be in USD — the $5B threshold is a USD amount. Callers
+    with reporting-currency debt (TWD/CNY/HKD) convert first; see ``compute_arf``.
     """
     c1 = (
         net_debt_to_ebitda is not None
@@ -469,7 +489,9 @@ def compute_arf(
                 nd_raw,
                 cov,
                 free_cash_flow=row.get("free_cash_flow"),
-                total_debt=row.get("total_debt"),
+                # Trigger 3 compares debt against a USD threshold, while
+                # total_debt is stored in the reporting currency.
+                total_debt=_reporting_to_usd(row, row.get("total_debt")),
                 off_balance_sheet_stress=bool(obs) if pd.notna(obs) else False,
             )
             nd_list.append(nd_raw if (nd_raw is not None and math.isfinite(nd_raw)) else None)
