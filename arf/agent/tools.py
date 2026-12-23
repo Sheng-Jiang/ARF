@@ -30,6 +30,23 @@ def _connect_db(db_path: Path = Path("data/arf.db")) -> duckdb.DuckDBPyConnectio
 
     try:
         conn.execute("SELECT 1 FROM snapshots LIMIT 0")
+        snapshot_columns = {row[0] for row in conn.execute("DESCRIBE snapshots").fetchall()}
+        required_columns = {
+            "cohort",
+            "operating_income",
+            "total_debt",
+            "total_cash",
+            "ebitda",
+            "interest_expense",
+            "net_debt_to_ebitda",
+            "interest_coverage",
+            "solvency_stress_flag",
+            "financial_currency",
+            "financial_fx_usd",
+        }
+        if not required_columns.issubset(snapshot_columns):
+            conn.close()
+            return init_db(db_path)
     except duckdb.CatalogException:
         conn.close()
         return init_db(db_path)

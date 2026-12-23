@@ -2,10 +2,17 @@ import json
 from datetime import date
 from pathlib import Path
 
+import networkx as nx
 import pytest
 import yaml
 
-from arf.value_chain import compute_value_chain, load_value_chain_config
+from arf.value_chain import (
+    compute_value_chain,
+    load_value_chain_config,
+    load_value_chain_graph,
+    propagate_shock,
+    validate_value_chain_dag,
+)
 
 
 def test_load_value_chain_config_real_file():
@@ -90,3 +97,34 @@ def test_compute_value_chain_unknown_source(tmp_path):
 
     with pytest.raises(ValueError, match="Unknown source"):
         compute_value_chain(date(2026, 7, 19), {}, config_path=cfg_file)
+
+
+def test_load_value_chain_graph_real_file():
+    graph = load_value_chain_graph()
+    assert nx.is_directed_acyclic_graph(graph)
+    assert {"US:L1", "US:L2", "China:L3", "EU:L2"} <= set(graph.nodes)
+    assert graph["EU:L2"]["US:L2"]["chokepoint"] == "EUV"
+
+
+def test_value_chain_cycle_rejected():
+    graph = nx.DiGraph()
+    graph.add_edge("A", "B")
+    graph.add_edge("B", "A")
+    with pytest.raises(ValueError, match="cycle"):
+        validate_value_chain_dag(graph)
+
+
+def test_multi_hop_shock_is_deterministic_and_bounded():
+    graph = load_value_chain_graph()
+    first = propagate_shock(graph, {"US:L2": 0.25})
+    second = propagate_shock(graph, {"US:L2": 0.25})
+    assert first == second
+    assert all(-1.0 <= value <= 1.0 for value in first.values())
+    assert first["US:L3"] > 0.0
+    assert first["US:L4"] > 0.0
+    assert first["US:L5"] > 0.0
+
+
+def test_counterfactual_unknown_node_fails():
+    with pytest.raises(KeyError, match="Unknown value-chain node"):
+        propagate_shock(load_value_chain_graph(), {"NO:SUCH:NODE": 0.10})

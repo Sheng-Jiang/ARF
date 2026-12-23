@@ -11,8 +11,11 @@ import json
 import logging
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
+import networkx as nx
 import yaml
+from pydantic import BaseModel, ConfigDict, Field
 
 from arf.config import UniverseEntry
 from arf.fetchers.base import StockData
@@ -22,10 +25,90 @@ from arf.fetchers.us import fetch_us
 log = logging.getLogger(__name__)
 
 
+class ValueChainEdge(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = Field(min_length=1)
+    target: str = Field(min_length=1)
+    elasticity: float = Field(ge=-1.0, le=1.0)
+    substitution_lag: int = Field(default=0, ge=0)
+    region: Literal["US", "China", "EU", "cross-region"]
+    chokepoint: str = Field(min_length=1)
+
+
 def load_value_chain_config(path: Path = Path("config/value_chain.yaml")) -> list[dict]:
     with open(path) as f:
         raw = yaml.safe_load(f)
     return raw["layers"]
+
+
+def load_value_chain_graph(
+    path: Path = Path("config/value_chain.yaml"),
+) -> nx.DiGraph:
+    """Load and validate the versioned causal value chain."""
+    with open(path) as f:
+        raw = yaml.safe_load(f) or {}
+
+    graph = nx.DiGraph()
+    for region in ("US", "China", "EU"):
+        for layer in ("L1", "L2", "L3", "L4", "L5"):
+            graph.add_node(f"{region}:{layer}")
+
+    for item in raw.get("edges", []):
+        edge = ValueChainEdge.model_validate(item)
+        graph.add_edge(
+            edge.source,
+            edge.target,
+            elasticity=edge.elasticity,
+            substitution_lag=edge.substitution_lag,
+            region=edge.region,
+            chokepoint=edge.chokepoint,
+        )
+
+    validate_value_chain_dag(graph)
+    return graph
+
+
+def validate_value_chain_dag(graph: nx.DiGraph) -> None:
+    if not nx.is_directed_acyclic_graph(graph):
+        cycle = nx.find_cycle(graph)
+        raise ValueError(f"Value-chain graph contains a cycle: {cycle}")
+
+
+def propagate_shock(
+    graph: nx.DiGraph,
+    shocks: dict[str, float],
+) -> dict[str, float]:
+    """Propagate signed regional/layer shocks through the DAG deterministically."""
+    validate_value_chain_dag(graph)
+    impacts = {node: 0.0 for node in graph.nodes}
+
+    for node, magnitude in shocks.items():
+        if node not in graph:
+            raise KeyError(f"Unknown value-chain node: {node}")
+        impacts[node] = max(-1.0, min(1.0, float(magnitude)))
+
+    for node in nx.topological_sort(graph):
+        incoming = graph.in_edges(node, data=True)
+        downstream = sum(
+            impacts[source] * float(attrs["elasticity"])
+            for source, _, attrs in incoming
+            if source in impacts
+        )
+        if incoming:
+            impacts[node] = max(-1.0, min(1.0, impacts[node] + downstream))
+
+    return {node: round(impact, 6) for node, impact in impacts.items()}
+
+
+def simulate_counterfactual(
+    source: str,
+    magnitude: float,
+    path: Path = Path("config/value_chain.yaml"),
+) -> dict[str, float]:
+    """Run one reproducible source-node shock and return downstream impacts."""
+    graph = load_value_chain_graph(path)
+    return propagate_shock(graph, {source: magnitude})
 
 
 def _fetch_extra(ticker: str, leg: str, as_of: date) -> float | None:

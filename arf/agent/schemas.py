@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class OpportunityStage(StrEnum):
@@ -41,6 +41,8 @@ class DecisionAction(StrEnum):
 
 
 class KillCondition(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     """Machine-executable thesis invalidation predicate."""
     metric: str
     operator: Literal["<", "<=", ">", ">=", "=="]
@@ -87,6 +89,8 @@ class KillCondition(BaseModel):
 
 
 class CandidateCompany(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     """A company discovered by the Radar Agent staged for qualification."""
     ticker: str
     name: str = ""
@@ -102,6 +106,8 @@ class CandidateCompany(BaseModel):
 
 
 class QuantFactorSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     """Quantitative baseline extracted from ARF engine tools."""
     ticker: str
     name: str
@@ -127,9 +133,12 @@ class QuantFactorSnapshot(BaseModel):
     chip_profit_ratio: float | None = None
     chip_avg_cost: float | None = None
     ma_bullish: bool = False
+    rsi: float | None = None
 
 
 class InvestmentDecisionRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     """5-step causal Investment Decision Record (IDR) ensuring complete auditability.
     
     Modelled after WoW's Agent Decision Record (ADR), this structure bridges
@@ -181,6 +190,8 @@ class InvestmentDecisionRecord(BaseModel):
 
 
 class OpportunityCard(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     """Standardized institutional opportunity memo produced by the Agent."""
     thesis_id: str
     ticker: str
@@ -211,6 +222,8 @@ class OpportunityCard(BaseModel):
 
 
 class WatchdogAlert(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     """Structured alert emitted by the Executable Thesis Watchdog."""
     ticker: str
     name: str = ""
@@ -227,6 +240,8 @@ class WatchdogAlert(BaseModel):
 
 
 class ProposalTicket(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     """Actionable trade or research proposal for portfolio construction."""
     ticker: str
     name: str = ""
@@ -252,6 +267,8 @@ class ProposalTicket(BaseModel):
 
 
 class CIODecisionPacket(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     """Push-first daily or event-driven decision packet from the Autonomous CIO."""
     packet_id: str
     as_of_date: str
