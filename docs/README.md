@@ -32,6 +32,9 @@ Start here if you are catching up on the repository:
 
 ## Product and engineering plans
 
+- [ARF 2.0 New Year Sprint Plan](./ARF%202.0%20new%20year%20sprint.md) — paced 4-wave
+  execution plan (Waves 1A, 1B & 2 shipped & deployed on Cloud Run; Waves 3 & 4
+  upcoming for `networkx` causal value chain, `config/skills/`, and Q1 2027 memo pack).
 - [ARF / AI-CIO Master Development Plan](./ARF_AI_CIO_DEVELOPMENT_PLAN.md) — active roadmap:
   Phase 1 is complete, Phase 2 is implemented with remaining governance hardening,
   and Phases 3–4 remain future work.
