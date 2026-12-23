@@ -29,7 +29,6 @@ htmlcov/
 *.xls
 *.pptx
 *.ppt
-!Jobs/*.docx
 
 # Graphic files
 *.png

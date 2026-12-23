@@ -1,35 +1,74 @@
 # ARF Documentation Directory (`docs/`)
 
-This directory houses the authoritative architecture records, product requirements, investment whitepapers, and operational plans for the ARF (AI Relevance Factor) platform.
+This directory contains product specifications, architecture decisions, engineering
+reviews, operational plans, and research briefings. These documents have different
+levels of authority; runtime code and tests are the final source of truth.
 
----
+## Document status legend
 
-## 1. Architecture Decision Records (ADRs)
-* **[ADR-0002: Native Fund Kernel Carve-Out (`arf.fund`)](file:///Users/sheng/Developer/ARF/docs/ADR_0002_NATIVE_FUND_KERNEL_CARVEOUT.md)**: Supersedes ADR-0001 by carving the minimal deterministic fund/backtest/scorecard kernel directly into `arf.fund`, removing the `aihf` git dependency, bloated extras, `pyarrow<19` lock, and two-repo tag churn.
-* **[ADR-0001: Hybrid-Repo Single-Container Architecture for AI CIO Integration](file:///Users/sheng/Developer/ARF/docs/ADR_0001_HYBRID_REPO_SINGLE_CONTAINER_INTEGRATION.md)** *(Superseded by ADR-0002)*: Historical architectural design detailing the former Git-pinned `aihf` dependency inside the Cloud Run container image.
-* **[ADR-001: Lightweight Code-First Ontology & Deterministic Domain Modeling for AI Agents](file:///Users/sheng/Developer/ARF/docs/ADR-001-Next-Gen-Modeling-and-Lightweight-Ontology-for-Agents.md)**: Cross-repo architecture standard establishing the 4-element kinetic ontology, deterministic isolation, and lightweight tech stack across `BidAgent`, `Architect`, and `ARF`.
+- **Current engineering authority** — use this to understand or change the current system.
+- **Current plan / proposal** — describes intended work, not guaranteed implementation.
+- **Historical / superseded** — retained for provenance and must not override newer records.
+- **Research briefing** — analysis or publication material, not a runtime specification.
 
----
+## Reverse-chronological reading guide
 
-## 2. Product Specifications & Requirements
-* **[ARF / AI-CIO Master Development Plan](file:///Users/sheng/Developer/ARF/docs/ARF_AI_CIO_DEVELOPMENT_PLAN.md)**: Master engineering plan and 4-phase execution roadmap covering the value-chain engine, multi-agent governance, and the continuous improvement loop.
-* **[AI-CIO Value Chain Financial Modeling & Supply Chain Transmission](file:///Users/sheng/Developer/ARF/docs/AI_CIO_CONNECTING_THE_DOTS_FINANCIAL_MODELING.md)**: Deep dive on connecting the dots across companies, CapEx-to-revenue circuits, reverse-DCF $g^*$ harmonization, and 6 formal modeling paradigms (also available in [Chinese PDF](file:///Users/sheng/Developer/ARF/docs/AI_CIO_CONNECTING_THE_DOTS_FINANCIAL_MODELING_ZH.pdf)).
-* **[ARF Digital Investment Analyst Vision](file:///Users/sheng/Developer/ARF/docs/ARF_DIGITAL_INVESTMENT_ANALYST_VISION.md)**: Vision, multi-agent supervisory architecture, and OODA continuous learning loop for the AI-CIO (also available in [Chinese PDF](file:///Users/sheng/Developer/ARF/docs/ARF_DIGITAL_INVESTMENT_ANALYST_VISION_ZH.pdf)).
-* **[ARF PRD (Product Requirements Document)](file:///Users/sheng/Developer/ARF/docs/ARF_PRD.md)**: Complete specifications for Jensen Huang's 5-layer AI stack, universe definition (US and China legs), scoring formulas ($E_{score}$, $V_{score}$, and $ARF$), and calibration criteria.
-* **[ARF Investor Whitepaper](file:///Users/sheng/Developer/ARF/docs/ARF_Investor_Whitepaper.md)**: Conceptual and mathematical foundation of the AI Relevance Factor for institutional investors.
+Start here if you are catching up on the repository:
 
----
+1. [Architecture Review (2026-10-21)](./REVIEW_2026-10-21.md) — code-review findings and remaining governance risks.
+2. [ARF / AI-CIO Master Development Plan](./ARF_AI_CIO_DEVELOPMENT_PLAN.md) — roadmap and phase status.
+3. [ADR-0002: Native Fund Kernel Carve-Out](./ADR_0002_NATIVE_FUND_KERNEL_CARVEOUT.md) — current fund/backtest architecture.
+4. [AI-CIO Value Chain Financial Modeling](./AI_CIO_CONNECTING_THE_DOTS_FINANCIAL_MODELING.md) — current modeling intent.
+5. [ARF PRD](./ARF_PRD.md) — original POC specification and baseline methodology.
+6. [Architecture Review (2026-09-13)](./REVIEW_2026-09-13.md) — historical recommendations and known model limitations.
 
-## 3. Infrastructure & Engineering Plans
-* **[ARF China Data Plan](file:///Users/sheng/Developer/ARF/docs/ARF_CHINA_DATA_PLAN.md)**: Blueprint for the domestic China financial data proxy (Tencent Cloud Lighthouse) and hybrid cross-cloud syncing architecture with Google Cloud Platform.
+## Architecture Decision Records
 
----
+| Document | Status | Scope |
+| :--- | :--- | :--- |
+| [ADR-0002: Native Fund Kernel Carve-Out](./ADR_0002_NATIVE_FUND_KERNEL_CARVEOUT.md) | **Accepted; current authority** | Native `arf.fund` kernel, removal of the Git-pinned `aihf` dependency |
+| [ADR-0001: Hybrid-Repo Single-Container Architecture](./ADR_0001_HYBRID_REPO_SINGLE_CONTAINER_INTEGRATION.md) | **Superseded by ADR-0002** | Historical Git-pinned `aihf` integration |
+| [ADR-001: Code-First Ontology](./ADR-001-Next-Gen-Modeling-and-Lightweight-Ontology-for-Agents.md) | **Cross-repository engineering standard** | Deterministic modeling and lightweight agent ontology |
 
-## 4. Engineering Reviews & Post-Mortems
-* **[Architecture Review (2026-09-13)](file:///Users/sheng/Developer/ARF/docs/REVIEW_2026-09-13.md)**: System review and audit report for core pipeline milestones.
-* **[Architecture Review (2026-10-21)](file:///Users/sheng/Developer/ARF/docs/REVIEW_2026-10-21.md)**: Progress and calibration review for hybrid cloud data integration and Gemini model screener.
+## Product and engineering plans
 
----
+- [ARF / AI-CIO Master Development Plan](./ARF_AI_CIO_DEVELOPMENT_PLAN.md) — active roadmap:
+  Phase 1 is complete, Phase 2 is implemented with remaining governance hardening,
+  and Phases 3–4 remain future work.
+- [ARF Digital Investment Analyst Vision](./ARF_DIGITAL_INVESTMENT_ANALYST_VISION.md) /
+  [Chinese version](./ARF_DIGITAL_INVESTMENT_ANALYST_VISION_ZH.md) — product vision,
+  lifecycle, IDR design, and multi-agent architecture.
+- [AI-CIO Value Chain Financial Modeling](./AI_CIO_CONNECTING_THE_DOTS_FINANCIAL_MODELING.md) /
+  [Chinese PDF](./AI_CIO_CONNECTING_THE_DOTS_FINANCIAL_MODELING_ZH.pdf) — value-chain
+  transmission, Leontief propagation, forecast modeling, and verification approaches.
+- [ARF PRD](./ARF_PRD.md) — historical POC v1 specification. Treat later ADRs and code
+  reviews as changes to the baseline rather than extending this document silently.
+- [ARF Investor Whitepaper](./ARF_Investor_Whitepaper.md) — institutional product and
+  commercial concept.
+- [ARF China Data Plan](./ARF_CHINA_DATA_PLAN.md) — Lighthouse proxy and domestic batch
+  ingestion architecture.
 
-## 5. Future Integrations & Architecture Proposals
-* **[Proposal: Google Finance vs. WSJ/NYT Multi-Tier Market Intelligence Architecture](file:///Users/sheng/Developer/ARF/docs/PROPOSAL_GOOGLE_FINANCE_INTEGRATION.md)**: Architectural evaluation and future integration design contrasting Google Finance (broad-spectrum market aggregation, cross-leg quote harmonization, and retail attention metrics) with editorial press wires (WSJ & NYT high-SNR qualitative signals for the ARF Analyst Desk).
+## Engineering reviews
+
+- [Architecture Review (2026-10-21)](./REVIEW_2026-10-21.md) — latest code review.
+  Several correctness fixes are recorded as completed; the remaining open findings
+  should be treated as unresolved implementation risks.
+- [Architecture Review (2026-09-13)](./REVIEW_2026-09-13.md) — historical system audit.
+  Its immutability, coverage, quality-bias, and forecast-grading recommendations
+  remain useful; compare each recommendation with current code before acting.
+
+## Research and publication briefs
+
+- [The Closed-Loop AI Eco-Mesh](./AI%20Eco-Mesh%20Financial%20Architecture.md) —
+  bilingual 2026–2030 eco-mesh and solvency analysis.
+- [China AI Chip Shortage Assessment](./China%20AI%20Chip%20Shortage%20Assessment.md) —
+  end-of-2026 quantitative China-chip assessment.
+- [Eco-Mesh WeChat Publication Kit](./wechat/) — publishable Chinese adaptation and
+  source figures.
+- [China Chip Crisis WeChat Kit](./wechat/china-ai-chip-crisis-wechat.md) —
+  Chinese publication source and preview HTML.
+
+## Future proposals
+
+- [Google Finance vs. WSJ/NYT Market Intelligence](./PROPOSAL_GOOGLE_FINANCE_INTEGRATION.md) —
+  proposed future integration, not an implemented news or scoring dependency.
