@@ -112,7 +112,7 @@ def _quant_snapshot(quant_profile: dict) -> QuantFactorSnapshot:
                 data[key] = None
         except (TypeError, ValueError):
             pass
-    for field in ("froth_flag", "ma_bullish"):
+    for field in ("froth_flag", "solvency_stress_flag", "ma_bullish"):
         if data.get(field) is None:
             data[field] = False
     if not data.get("name"):
@@ -175,6 +175,7 @@ def compile_investment_decision_record(
         f"- AI Exposure (E_score): {quant_profile.get('e_score', 'N/A')}\n"
         f"- Valuation Stretch (V_score): {quant_profile.get('v_score', 'N/A')}\n"
         f"- Froth Warning Flag: {quant_profile.get('froth_flag', False)}\n"
+        f"- Solvency Stress Flag (S-Flag): {quant_profile.get('solvency_stress_flag', False)}\n"
         f"- Reverse-DCF Implied Growth g*: {quant_profile.get('implied_growth', 'N/A')}\n"
         f"- Implied Growth Gap vs Consensus: {quant_profile.get('implied_growth_gap', 'N/A')}\n"
         f"- Forward P/E: {quant_profile.get('forward_pe', 'N/A')}\n"
@@ -215,6 +216,8 @@ def compile_investment_decision_record(
     cost_of_equity = 0.10 if leg == "US" else 0.12
     froth_val = quant_profile.get("froth_flag", False)
     is_froth = bool(froth_val) if pd.notna(froth_val) else False
+    sflag_val = quant_profile.get("solvency_stress_flag", False)
+    is_solvency_stress = bool(sflag_val) if pd.notna(sflag_val) else False
     roe_val = quant_profile.get("roe")
     hurdle_met = bool(roe_val is not None and roe_val >= cost_of_equity)
     thesis_type = parsed.get("thesis_type", "neutral_watch")
@@ -224,6 +227,14 @@ def compile_investment_decision_record(
         gate_verdict = GateVerdict.BLOCKED_FROTH
         gate_details = "G3 Gate: Target is froth-flagged (ARF in D1, ROE < WACC, P/S > 25). Long recommendation prohibited."
         recommended_action = DecisionAction.AVOID_FROTH
+    elif is_solvency_stress and thesis_type in ("long_opportunity", "garp_value"):
+        gate_verdict = GateVerdict.BLOCKED_SOLVENCY
+        gate_details = (
+            "G3b Gate: Target is flagged by the Solvency Stress engine "
+            "(S-Flag: ≥2 of 3 leverage/coverage/cash-burn triggers). "
+            "Long recommendation prohibited."
+        )
+        recommended_action = DecisionAction.MONITOR
     elif thesis_type == "garp_value" and not hurdle_met:
         gate_verdict = GateVerdict.BLOCKED_HURDLE
         roe_str = f"{roe_val:.1%}" if roe_val is not None else "N/A"
@@ -262,6 +273,7 @@ def compile_investment_decision_record(
         policy_rules_evaluated=[
             f"WACC Hurdle >= {cost_of_equity:.1%}",
             "Froth flag exclusion on Long Opportunity",
+            "Solvency Stress S-Flag circuit breaker (G3b)",
             "Mandatory quantitative invalidation criteria",
         ],
         bull_arguments=bull_args,

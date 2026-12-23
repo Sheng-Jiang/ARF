@@ -151,6 +151,120 @@ PREIPO_OBSERVE = {
                 "未上市观察（人形机器人新秀）"),
 }
 
+# ── ARF v2.0 Thematic Watchlist (32 net-new entries, cohort=watch, pool=null) ─
+# Format: (name, leg, layer, pure_play, exchange, listed_at, notes, themes)
+
+THEME_WATCH_V2: dict[str, tuple[str, str, str, float, str, str | None, str, list[str]]] = {
+    # Basket A — AI Biopharma, GLP-1 & Wet-Lab Synthesis (15 net-new)
+    "LLY": ("Eli Lilly", "US", "L5", 25, "NYSE", "1952-01-01",
+            "GLP-1 leader (tirzepatide + oral orforglipron); AI drug discovery",
+            ["ai_biopharma"]),
+    "NVO": ("Novo Nordisk", "Europe-ref", "L5", 20, "NYSE", "1981-04-30",
+            "European metabolic pharma chokepoint (Wegovy / oral semaglutide)",
+            ["ai_biopharma", "eu_chokepoint"]),
+    "RXRX": ("Recursion Pharmaceuticals", "US", "L4", 90, "NASDAQ", "2021-04-16",
+             "Closed-loop automated wet-lab + NVIDIA supercomputer biology moat",
+             ["ai_biopharma"]),
+    "SDGR": ("Schrödinger", "US", "L4", 75, "NASDAQ", "2020-02-06",
+             "Physics-based + ML molecular simulation software + internal pipeline",
+             ["ai_biopharma"]),
+    "TEM": ("Tempus AI", "US", "L5", 85, "NASDAQ", "2024-06-14",
+            "Multimodal clinical/genomic dataset + AI diagnostics platform",
+            ["ai_biopharma"]),
+    "RLAY": ("Relay Therapeutics", "US", "L4", 80, "NASDAQ", "2020-07-16",
+             "Motion-based protein dynamics + ML drug design",
+             ["ai_biopharma"]),
+    "ABSI": ("Absci", "US", "L4", 90, "NASDAQ", "2021-07-22",
+             "Generative AI de novo antibody design + wet-lab validation loop",
+             ["ai_biopharma"]),
+    "TWST": ("Twist Bioscience", "US", "L3", 40, "NASDAQ", "2018-10-31",
+             "Biosecurity & DNA synthesis chokepoint (silicon-based oligo/gene synthesis)",
+             ["ai_biopharma"]),
+    "TMO": ("Thermo Fisher Scientific", "US", "L3", 15, "NYSE", "1980-03-17",
+            "Global wet-lab instruments, reagents & CDMO picks-and-shovels",
+            ["ai_biopharma"]),
+    "ILMN": ("Illumina", "US", "L3", 25, "NASDAQ", "2000-07-28",
+             "Genomic sequencing backbone generating biological foundation-model data",
+             ["ai_biopharma"]),
+    "2228.HK": ("晶泰科技 XtalPi", "China", "L4", 90, "HKEX", "2024-06-13",
+                "HKEX 18C flagship: quantum physics + AI + robotic wet-lab automation",
+                ["ai_biopharma"]),
+    "2359.HK": ("药明康德 WuXi AppTec", "China", "L3", 20, "HKEX", "2018-12-13",
+                "Global small-molecule & peptide CRDMO (monitor BIOSECURE risk)",
+                ["ai_biopharma"]),
+    "2269.HK": ("药明生物 WuXi Biologics", "China", "L3", 20, "HKEX", "2017-06-13",
+                "Biologics CDMO backbone for AI-designed antibody/ADC pipelines",
+                ["ai_biopharma"]),
+    "3759.HK": ("康龙化成 Pharmaron", "China", "L3", 20, "HKEX", "2019-11-28",
+                "Integrated lab chemistry, DMPK/ADMET & clinical services",
+                ["ai_biopharma"]),
+    "1548.HK": ("金斯瑞生物科技 GenScript", "China", "L3", 25, "HKEX", "2015-12-30",
+                "Gene synthesis, biologics & cell-therapy reagents",
+                ["ai_biopharma"]),
+    # Basket B — European Chokepoints (6 net-new)
+    "SIE.DE": ("Siemens AG", "Europe-ref", "L3", 25, "XETRA", None,
+               "L3/L5 industrial automation, EDA software, digital twins & grid electrification",
+               ["eu_chokepoint"]),
+    "SU.PA": ("Schneider Electric", "Europe-ref", "L1", 35, "EURONEXT", None,
+              "L1/L3 data-center liquid cooling, power distribution & grid management",
+              ["eu_chokepoint"]),
+    "ABBN.SW": ("ABB Ltd", "Europe-ref", "L1", 25, "SIX", None,
+                "L1/L5 electrification, power switchgear & industrial robotics",
+                ["eu_chokepoint"]),
+    "IFX.DE": ("Infineon Technologies", "Europe-ref", "L2", 30, "XETRA", None,
+               "SiC/GaN power semiconductors for AI server PSUs and robotics",
+               ["eu_chokepoint"]),
+    "AFX.DE": ("Carl Zeiss Meditec", "Europe-ref", "L5", 15, "XETRA", None,
+               "Precision optics & surgical/medical AI workflows",
+               ["eu_chokepoint"]),
+    "DSM-FIR": ("dsm-firmenich", "Europe-ref", "L5", 10, "EURONEXT", None,
+                "Watch reference: biotech/fermentation & precision health supply chain",
+                ["eu_chokepoint"]),
+    # Basket C — Agentic Governance & AI-Native Cybersecurity (6 public + 5 private)
+    "NET": ("Cloudflare", "US", "L5", 60, "NYSE", "2019-09-13",
+            "Edge AI gateway & agent firewall",
+            ["agentic_cyber"]),
+    "DDOG": ("Datadog", "US", "L5", 50, "NASDAQ", "2019-09-19",
+             "LLM/agent observability & FinOps telemetry",
+             ["agentic_cyber"]),
+    "ZS": ("Zscaler", "US", "L5", 55, "NASDAQ", "2018-03-16",
+           "Zero-trust access for agent-to-SaaS traffic",
+           ["agentic_cyber"]),
+    "S": ("SentinelOne", "US", "L5", 75, "NYSE", "2021-06-30",
+          "Autonomous AI endpoint defense",
+          ["agentic_cyber"]),
+    "OKTA": ("Okta", "US", "L5", 40, "NASDAQ", "2017-04-07",
+             "Non-human/agent identity & IAM",
+             ["agentic_cyber"]),
+    "CYBR": ("CyberArk", "US", "L5", 50, "NASDAQ", "2014-09-24",
+             "Privileged access & secrets governance for agentic tool calls",
+             ["agentic_cyber"]),
+    "COGNITION": ("Cognition", "Pre-IPO", "L5", 0, "", None,
+                  "Private watch: Devin + autonomous security swarms",
+                  ["agentic_cyber", "private_watch"]),
+    "METHOD_SEC": ("Method Security", "Pre-IPO", "L5", 0, "", None,
+                   "Private watch: AI-native cyber defense",
+                   ["agentic_cyber", "private_watch"]),
+    "ISOMORPHIC": ("Isomorphic Labs", "Pre-IPO", "L4", 0, "", None,
+                   "Private watch: AlphaFold 3 vertical AI pharma",
+                   ["ai_biopharma", "private_watch"]),
+    "INSILICO": ("Insilico Medicine", "Pre-IPO", "L4", 0, "", None,
+                 "Private watch: AI-discovered clinical-stage biotech",
+                 ["ai_biopharma", "private_watch"]),
+    "BLUENOTE": ("Bluenote", "Pre-IPO", "L5", 0, "", None,
+                 "Private watch: AI-native IND & clinical regulatory automation",
+                 ["ai_biopharma", "private_watch"]),
+}
+
+# Cross-tags applied idempotently to existing entries.
+CROSS_THEMES: dict[str, list[str]] = {
+    **{t: ["agentic_cyber"] for t in ("CRWD", "PANW", "PLTR")},
+    **{
+        t: ["eu_chokepoint"]
+        for t in ("ASML", "SAP", "ARM", "SMEGF", "SBGSF", "STM", "IFNNY", "ABBNY")
+    },
+}
+
 HEADER = """# ARF Seed Universe — quarterly 50/50 pool
 # Generated by scripts/build_pool_universe.py — edit that script for the next
 # quarter's roster, then re-run it. The full candidate universe (superset)
@@ -162,7 +276,7 @@ HEADER = """# ARF Seed Universe — quarterly 50/50 pool
 # Fields:
 #   ticker: exchange ticker (use primary listing)
 #   name: display name (English + Chinese where applicable)
-#   leg: US | China | Pre-IPO
+#   leg: US | China | Europe-ref | Pre-IPO
 #   layer: L1 (Energy) | L2 (Chips) | L3 (Infra) | L4 (Models) | L5 (Apps)
 #   pure_play_pct: estimated % of revenue tied to AI workloads (0-100)
 #   primary_exchange: exchange code for fetcher routing
@@ -170,11 +284,12 @@ HEADER = """# ARF Seed Universe — quarterly 50/50 pool
 #   cohort: core (45/leg) | newcomer (5/leg) | watch (not scored this quarter)
 #   pool: active quarter id (e.g. "2026Q3") or null (watchlist / observation)
 #   listed_at: first public listing date (rotation's "new listing" signal)
+#   themes: list of thematic tags (ai_biopharma | eu_chokepoint | agentic_cyber | private_watch)
 #   notes: free-text context
 """
 
 
-def _base_entry(ticker: str, data: tuple) -> dict:
+def _base_entry(ticker: str, data: tuple, themes: list[str] | None = None) -> dict:
     name, leg, layer, pure_play, exchange, listed_at, notes = data
     return {
         "ticker": ticker,
@@ -187,8 +302,17 @@ def _base_entry(ticker: str, data: tuple) -> dict:
         "cohort": "watch",
         "pool": None,
         "listed_at": listed_at,
+        "themes": list(themes or []),
         "notes": notes,
     }
+
+
+def _merge_themes(existing: list[str] | None, extra: list[str]) -> list[str]:
+    out = list(existing or [])
+    for tag in extra:
+        if tag not in out:
+            out.append(tag)
+    return out
 
 
 # Every ticker that should be in the pool (legacy + new) — used for idempotent
@@ -247,22 +371,25 @@ def build_universe(pool_id: str, path: Path = Path("config/universe.yaml")) -> l
             notes = e.get("notes", "") or ""
             e["notes"] = notes if marker in notes else f"{notes}{marker}"
         # Pre-IPO legacy entries stay leg=Pre-IPO, cohort=watch, pool=null.
+        e["themes"] = _merge_themes(e.get("themes"), CROSS_THEMES.get(e["ticker"], []))
         entries.append(e)
 
     # Append new entries (skip any that already exist — idempotent).
     new_sets = {
-        **{t: ("core", d) for t, d in US_ADD_CORE.items()},
-        **{t: ("core", d) for t, d in CHINA_ADD_CORE.items()},
-        **{t: ("newcomer", d) for t, d in US_NEWCOMER.items()},
-        **{t: ("newcomer", d) for t, d in CHINA_NEWCOMER.items()},
-        **{t: ("watch", d) for t, d in US_WATCH.items()},
-        **{t: ("watch", d) for t, d in CHINA_WATCH.items()},
-        **{t: ("watch", d) for t, d in PREIPO_OBSERVE.items()},
+        **{t: ("core", d, []) for t, d in US_ADD_CORE.items()},
+        **{t: ("core", d, []) for t, d in CHINA_ADD_CORE.items()},
+        **{t: ("newcomer", d, []) for t, d in US_NEWCOMER.items()},
+        **{t: ("newcomer", d, []) for t, d in CHINA_NEWCOMER.items()},
+        **{t: ("watch", d, []) for t, d in US_WATCH.items()},
+        **{t: ("watch", d, []) for t, d in CHINA_WATCH.items()},
+        **{t: ("watch", d, []) for t, d in PREIPO_OBSERVE.items()},
+        **{t: ("watch", d[:7], d[7]) for t, d in THEME_WATCH_V2.items()},
     }
-    for ticker, (cohort, data) in new_sets.items():
+    for ticker, (cohort, data, themes) in new_sets.items():
         if ticker in seen:
             continue
-        e = _base_entry(ticker, data)
+        merged_themes = _merge_themes(themes, CROSS_THEMES.get(ticker, []))
+        e = _base_entry(ticker, data, merged_themes)
         e["cohort"] = cohort
         if cohort != "watch":
             e["pool"] = pool_id

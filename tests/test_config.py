@@ -1,11 +1,13 @@
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from arf.config import (
     UniverseEntry,
     get_leg,
     get_pool_entries,
+    get_theme,
     load_universe,
 )
 
@@ -21,22 +23,23 @@ def universe() -> list[UniverseEntry]:
 
 
 def test_load_universe_returns_all_entries(universe):
-    assert len(universe) >= 34
+    assert len(universe) == 148
+    tickers = [e.ticker for e in universe]
+    assert len(tickers) == len(set(tickers)), "Duplicate tickers in universe.yaml"
 
 
 def test_us_leg_count(universe):
-    # US leg holds 54 entries total; 50 are in the active pool.
+    # US leg holds 69 entries total (50 active pool + 4 rotation watch + 15 v2 thematic watch).
     us = get_leg(universe, "US")
-    assert len(us) == 54
+    assert len(us) == 69
     us_pool = get_pool_entries(us, ACTIVE_POOL)
     assert len(us_pool) == 50
 
 
 def test_china_leg_count(universe):
-    # China leg holds 54 entries total; 50 are in the active pool, 4 are
-    # rotation candidates (without them build_rotation_plan can never pair).
+    # China leg holds 59 entries total (50 active pool + 4 rotation watch + 5 biopharma watch).
     china = get_leg(universe, "China")
-    assert len(china) == 54
+    assert len(china) == 59
     china_pool = get_pool_entries(china, ACTIVE_POOL)
     assert len(china_pool) == 50
 
@@ -68,20 +71,89 @@ def test_pool_is_50_50_with_45_5_split(universe):
 
 
 def test_europe_adrs_moved_into_us_leg(universe):
-    tickers = {e.ticker for e in get_leg(universe, "US")}
-    assert {"ASML", "ARM", "SAP", "ABBNY", "SMEGF", "SBGSF", "STM", "IFNNY"} <= tickers
-    assert get_leg(universe, "Europe-ref") == []
+    us_tickers = {e.ticker for e in get_pool_entries(get_leg(universe, "US"), ACTIVE_POOL)}
+    assert {"ASML", "ARM", "SAP", "ABBNY", "SMEGF", "SBGSF", "STM", "IFNNY"} <= us_tickers
+    eu_ref = get_leg(universe, "Europe-ref")
+    assert len(eu_ref) == 7
+    assert all(e.cohort == "watch" and e.pool is None for e in eu_ref)
 
 
 def test_watchlist_not_scored(universe):
     watch = [e for e in universe if e.cohort == "watch" and e.pool is None]
-    assert len(watch) >= 8  # 4 US candidates + Pre-IPO observation tier
+    assert len(watch) == 48
     assert all(e.pool is None for e in watch)
 
 
 def test_preipo_observation_tier_includes_new_names(universe):
-    preipo = {e.ticker for e in get_leg(universe, "Pre-IPO")}
-    assert {"SPACEX", "CXMT", "UNITREE"} <= preipo
+    preipo = get_leg(universe, "Pre-IPO")
+    assert len(preipo) == 13
+    tickers = {e.ticker for e in preipo}
+    assert {
+        "SPACEX", "CXMT", "UNITREE",
+        "COGNITION", "METHOD_SEC", "ISOMORPHIC", "INSILICO", "BLUENOTE",
+    } <= tickers
+
+
+def test_thematic_baskets_and_cross_tags(universe):
+    biopharma = get_theme(universe, "ai_biopharma")
+    assert len(biopharma) == 18  # 15 net-new public + 3 private watch
+    assert {"LLY", "NVO", "RXRX", "2228.HK", "2359.HK", "ISOMORPHIC"} <= {
+        e.ticker for e in biopharma
+    }
+
+    eu_choke = get_theme(universe, "eu_chokepoint")
+    assert len(eu_choke) == 15  # 8 US ADRs + NVO + 6 EU watch
+    assert {"ASML", "SAP", "NVO", "SIE.DE", "SU.PA", "ABBN.SW"} <= {
+        e.ticker for e in eu_choke
+    }
+
+    cyber = get_theme(universe, "agentic_cyber")
+    assert len(cyber) == 11  # 3 existing + 6 net-new public + 2 private watch
+    assert {"CRWD", "PANW", "PLTR", "NET", "DDOG", "ZS", "COGNITION"} <= {
+        e.ticker for e in cyber
+    }
+
+    private_watch = get_theme(universe, "private_watch")
+    assert len(private_watch) == 5
+    assert all(e.leg == "Pre-IPO" and e.pool is None for e in private_watch)
+
+
+def test_extra_forbid_and_validation(tmp_path: Path):
+    with pytest.raises(ValidationError):
+        UniverseEntry(
+            ticker="BAD",
+            name="Bad Entry",
+            leg="US",
+            layer="L2",
+            pure_play_pct=50.0,
+            primary_exchange="NASDAQ",
+            policy_premium=False,
+            unexpected_field="boom",  # type: ignore[call-arg]
+        )
+
+    with pytest.raises(ValidationError):
+        UniverseEntry(
+            ticker="BAD",
+            name="Bad Pct",
+            leg="US",
+            pure_play_pct=150.0,
+        )
+
+    with pytest.raises(ValidationError):
+        UniverseEntry(
+            ticker="BAD",
+            name="Bad Theme",
+            leg="US",
+            themes=["not_a_theme"],  # type: ignore[list-item]
+        )
+
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text(
+        "- ticker: X\n  name: X\n  leg: US\n  bogus_key: 1\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValidationError):
+        load_universe(bad_yaml)
 
 
 def test_newcomer_listed_dates_parse(universe):

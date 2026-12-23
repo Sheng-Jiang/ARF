@@ -279,6 +279,57 @@ def test_compile_investment_decision_record_g3_gates(agent_test_db):
 
 
 
+def test_compile_investment_decision_record_blocks_solvency_stress(agent_test_db):
+    """A solvency-stressed high-ROE name must be blocked under G3b and must
+    not receive BUY_ZONE (the S-Flag lives on the quant profile)."""
+    conn = init_db(agent_test_db)
+    conn.execute(
+        "UPDATE snapshot_revisions SET solvency_stress_flag = TRUE "
+        "WHERE ticker = 'NVDA'"
+    )
+    conn.commit()
+    conn.close()
+
+    profile = get_stock_quant_profile("NVDA", date(2026, 6, 1), db_path=agent_test_db)
+    assert profile is not None
+    assert profile["solvency_stress_flag"] is True
+
+    mock_response = MagicMock()
+    mock_response.candidates = []
+    mock_response.text = """
+    {
+      "thesis_type": "garp_value",
+      "title": "NVIDIA: Blackwell Inflection",
+      "bull_case": "Moat and 90% ROE.",
+      "bear_case": "Hyperscaler capex.",
+      "synthesis": "Asymmetric upside.",
+      "valuation_entry_zone": "Forward P/E < 30",
+      "invalidation_criteria": "Gross margin compresses below 70%",
+      "confidence_score": 90.0,
+      "catalysts": ["Blackwell launch"]
+    }
+    """
+
+    with patch("google.genai.Client") as mock_client_cls:
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        mock_client.models.generate_content.return_value = mock_response
+
+        card, idr = compile_investment_decision_record(
+            "NVDA",
+            date(2026, 6, 1),
+            api_key="fake_test_key",
+            db_path=agent_test_db,
+            persist=False,
+        )
+
+    assert idr.gate_verdict == GateVerdict.BLOCKED_SOLVENCY
+    assert idr.recommended_action == DecisionAction.MONITOR
+    assert idr.observed_metrics is not None
+    assert idr.observed_metrics.solvency_stress_flag is True
+    assert card.quant_profile.solvency_stress_flag is True
+
+
 def test_compile_idr_without_technical_metrics(agent_test_db):
     """A ticker with no technical_metrics row must still compile an IDR.
 

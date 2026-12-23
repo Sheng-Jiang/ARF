@@ -408,15 +408,34 @@ with tab_barometer:
     # back to GCS.
     fc_df = data.ensure_forecasts(as_of)
 
-    # 1. CapEx 传导与供应链瓶颈敏感性沙盒 (Interactive Sandbox)
+    # 1. CapEx 传导与供应链瓶颈敏感性沙盒 (Interactive Sandbox + Eco-Mesh Stress Presets)
     with st.expander(
         tr(
-            "🛠️ 下游云厂商 CapEx 传导与物理产能瓶颈压力测试 (Interactive CapEx Shock Simulator)",
+            "🛠️ 下游云厂商 CapEx 传导与物理产能瓶颈压力测试 (Eco-Mesh Stress Simulator)",
             "🛠️ Downstream Hyperscaler CapEx Transmission & Physical Capacity Bottleneck Stress Test "
-            "(Interactive CapEx Shock Simulator)",
+            "(Eco-Mesh Stress Simulator)",
         ),
         expanded=False,
     ):
+        _eco_presets = {
+            tr("基准中性 (Baseline Neutral)", "Baseline Neutral"): (0, 100),
+            tr("L3 信用挤压 / 生态熊市 (Credit Squeeze)", "L3 Credit Squeeze (Eco-Mesh Bear)"): (-25, 100),
+            tr("HBM / EUV / CoWoS 物理瓶颈 (Bottleneck)", "HBM / EUV / CoWoS Bottleneck"): (15, 60),
+            tr("云巨头 CapEx 超级周期 (Supercycle)", "Hyperscaler CapEx Supercycle"): (35, 90),
+        }
+        preset_labels = list(_eco_presets)
+        chosen_preset = st.selectbox(
+            tr("🎛️ Eco-Mesh 压力情景预设", "🎛️ Eco-Mesh Stress Preset"),
+            preset_labels,
+            index=0,
+            key="eco_mesh_preset",
+        )
+        if st.session_state.get("_last_eco_preset") != chosen_preset:
+            p_shock, p_cap = _eco_presets[chosen_preset]
+            st.session_state["cio_capex_shock"] = p_shock
+            st.session_state["cio_capacity_cap"] = p_cap
+            st.session_state["_last_eco_preset"] = chosen_preset
+
         sim_col1, sim_col2, sim_col3 = st.columns([2, 2, 2])
         with sim_col1:
             capex_shock = st.slider(
@@ -426,9 +445,9 @@ with tab_barometer:
                 ),
                 min_value=-30,
                 max_value=60,
-                value=0,
                 step=5,
                 format="%+d%%",
+                key="cio_capex_shock",
                 help=tr(
                     "调整下游 Hyperscaler 算力资本开支假设，实时传导至中上游硬件与光模块供应商",
                     "Adjust downstream hyperscaler compute capex assumptions and transmit them in "
@@ -443,9 +462,9 @@ with tab_barometer:
                 ),
                 min_value=20,
                 max_value=120,
-                value=100,
                 step=10,
                 format="%d%%",
+                key="cio_capacity_cap",
                 help=tr(
                     "Leontief 瓶颈夹钳：物理产能上限硬性截断名义需求拉动，防止虚假高增长（100% = 不截断基准预测）",
                     "Leontief bottleneck clamp: the physical capacity ceiling hard-caps nominal demand "

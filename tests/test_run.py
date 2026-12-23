@@ -44,6 +44,35 @@ def test_archive_excludes_watchlist_and_preipo(tmp_path):
     conn.close()
 
 
+def test_scoring_df_carries_solvency_inputs_and_manual_flag():
+    """Solvency fields must survive _stock_data_to_dict or every live run
+    writes NULLs and the S-Flag can never fire."""
+    from datetime import date
+
+    from arf.config import UniverseEntry
+    from arf.fetchers.base import StockData
+
+    sd = StockData(ticker="CRWV", as_of_date=date(2026, 9, 13))
+    sd.operating_income = 1e9
+    sd.total_debt = 40e9
+    sd.total_cash = 2e9
+    sd.ebitda = 5e9
+    sd.interest_expense = 4e9
+    entry = UniverseEntry(
+        ticker="CRWV", name="CoreWeave", leg="US", layer="L3",
+        pure_play_pct=90, off_balance_sheet_stress=True,
+    )
+
+    row = _build_scoring_df([sd], [entry]).iloc[0]
+
+    assert row["operating_income"] == 1e9
+    assert row["total_debt"] == 40e9
+    assert row["total_cash"] == 2e9
+    assert row["ebitda"] == 5e9
+    assert row["interest_expense"] == 4e9
+    assert bool(row["off_balance_sheet_stress"]) is True
+
+
 def test_scoring_df_carries_reporting_currency_into_reverse_dcf():
     """ADRs trade in USD but report in another currency (TSM: TWD). The fetcher
     records the reporting FX rate; if the pipeline drops it on the way to

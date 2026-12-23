@@ -8,7 +8,9 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from arf.config import get_theme, load_universe
 from webapp.data import (
+    UNIVERSE_PATH,
     list_pool_ids,
     load_pool_changes,
     load_pool_membership,
@@ -126,12 +128,14 @@ def render_leg(leg: str) -> None:
 - **V分（估值拉伸）**：反向DCF隐含增长缺口 + PEG类比 + EV/Sales五年百分位，减去ROE质量加成（±20分）
 - **ARF** = √(E × V)，在板块内百分位排名，再分为D1–D10十分位
 - **泡沫预警 ★**：D1 且 ROE < WACC（{cfg['wacc_text']}） 且 P/S > 25
+- **偿付压力标识 ⚠（S-Flag）**：任意 2/3 条件触发 — 净债务/EBITDA > 4.5×、营业利润/利息支出 < 2.0×、FCF<0 且债务 >$5B（或重大表外 SPV/RVG 风险）
 - {cfg['sources']}
 """, f"""
 - **E-score (AI Exposure)**: stack layer position (30%) + pure-play AI revenue share (40%) + gross margin (20%) + AI revenue growth capped at 200% (10%)
 - **V-score (Valuation Stretch)**: reverse-DCF implied growth gap + PEG analog + EV/Sales 5-year percentile, minus ROE quality adjustment (±20 pts)
 - **ARF** = √(E × V), percentile-ranked within the leg, then split into D1–D10 deciles
 - **Froth Warning ★**: D1 AND ROE < WACC ({cfg['wacc_text']}) AND P/S > 25
+- **Solvency Stress Flag ⚠ (S-Flag)**: any 2 of 3 — Net Debt/EBITDA > 4.5×, Operating Income/Interest Expense < 2.0×, or negative FCF with >$5B debt / off-balance-sheet SPV/RVG exposure
 - {cfg['sources']}
 """))
 
@@ -275,10 +279,102 @@ def render_pool() -> None:
     )
 
 
-tab_us, tab_cn, tab_pool = st.tabs([
+def render_themes() -> None:
+    """ARF v2.0 三极主题观察篮子（AI 生物医药 / 欧洲卡脖子 / Agentic Cyber / 一级观察）。"""
+    try:
+        universe = load_universe(UNIVERSE_PATH)
+    except Exception as exc:  # noqa: BLE001 — a broken config must not crash the page
+        st.warning(
+            tr(
+                f"无法加载标的池配置 {UNIVERSE_PATH}：{exc}",
+                f"Unable to load universe config {UNIVERSE_PATH}: {exc}",
+            )
+        )
+        return
+    theme_options = [
+        ("all", tr("全部主题", "All Themes")),
+        ("ai_biopharma", tr("🧬 AI 生物医药与湿实验", "🧬 AI Biopharma & Wet-Lab")),
+        ("eu_chokepoint", tr("🇪🇺 欧洲卡脖子", "🇪🇺 EU Chokepoints")),
+        ("agentic_cyber", tr("🛡️ 智能体安全与可观测", "🛡️ Agentic Cyber")),
+        ("private_watch", tr("🔒 一级市场观察", "🔒 Private Watch")),
+    ]
+    labels = [lbl for _, lbl in theme_options]
+    code_by_label = {lbl: code for code, lbl in theme_options}
+    selected_lbl = st.selectbox(
+        tr("主题篮子", "Thematic Basket"),
+        labels,
+        index=0,
+        key="v2_theme_filter",
+    )
+    selected_code = code_by_label[selected_lbl]
+    entries = (
+        [e for e in universe if e.themes]
+        if selected_code == "all"
+        else get_theme(universe, selected_code)
+    )
+    if not entries:
+        st.info(tr("该主题下暂无标的。", "No entries in this theme."))
+        return
+
+    snap_by_ticker = (
+        {str(r["ticker"]): r for _, r in snapshot.iterrows()}
+        if not snapshot.empty
+        else {}
+    )
+    rows = []
+    scored_count = 0
+    froth_count = 0
+    sflag_count = 0
+    for e in entries:
+        s = snap_by_ticker.get(e.ticker)
+        arf_val = s.get("arf") if s is not None else None
+        dec_val = s.get("decile") if s is not None else None
+        f_val = s.get("froth_flag") if s is not None else False
+        sf_val = s.get("solvency_stress_flag") if (s is not None and "solvency_stress_flag" in s) else False
+        is_froth = bool(f_val) if pd.notna(f_val) else False
+        is_sflag = bool(sf_val) if pd.notna(sf_val) else False
+        if pd.notna(arf_val):
+            scored_count += 1
+        if is_froth:
+            froth_count += 1
+        if is_sflag:
+            sflag_count += 1
+        rows.append({
+            tr("代码", "Ticker"): e.ticker,
+            tr("公司", "Company"): e.name,
+            tr("板块", "Leg"): e.leg,
+            tr("层级", "Layer"): e.layer or "—",
+            tr("队列", "Cohort"): e.cohort,
+            tr("主题", "Themes"): ", ".join(e.themes),
+            "ARF": f"{float(arf_val):.1f}" if pd.notna(arf_val) else "—",
+            "D": f"D{int(dec_val)}" if pd.notna(dec_val) else "—",
+            "★": "★" if is_froth else "",
+            "⚠": "⚠" if is_sflag else "",
+            tr("纯AI%", "Pure-Play %"): f"{e.pure_play_pct:.0f}%",
+            tr("说明", "Notes"): e.notes,
+        })
+
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric(tr("主题标的", "Entries"), len(entries))
+    c2.metric(tr("已评分(活跃池)", "Scored (Pool)"), scored_count)
+    c3.metric(tr("观察 / 一级", "Watch / Private"), len(entries) - scored_count)
+    c4.metric(tr("泡沫预警 ★", "Froth ★"), froth_count)
+    c5.metric(tr("偿付压力 ⚠", "S-Flag ⚠"), sflag_count)
+
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    st.caption(
+        tr(
+            "注：主题观察标的（cohort=watch, pool=null）不改变核心 50/50 美中两腿百分位打分。",
+            "Note: thematic watch entries (cohort=watch, pool=null) do not alter core 50/50 US/China percentile rankings.",
+        )
+    )
+
+
+tab_us, tab_cn, tab_pool, tab_themes = st.tabs([
     tr("🇺🇸 美股", "🇺🇸 US Leg"),
     tr("🇨🇳 中股", "🇨🇳 China Leg"),
     tr("🗂️ 池与轮换", "🗂️ Pool & Rotation"),
+    tr("🌐 三极主题", "🌐 3-Pole Themes"),
 ])
 with tab_us:
     render_leg("US")
@@ -286,3 +382,5 @@ with tab_cn:
     render_leg("China")
 with tab_pool:
     render_pool()
+with tab_themes:
+    render_themes()

@@ -228,6 +228,7 @@ def _build_display_df(df: pd.DataFrame) -> pd.DataFrame:
     for _, r in df.sort_values("arf", ascending=False, na_position="last").iterrows():
         d = r.get("decile")
         froth = _is_true(r.get("froth_flag"))
+        s_flag = _is_true(r.get("solvency_stress_flag"))
         rows.append({
             cols["ticker"]: r.get("ticker", ""),
             cols["name"]: r.get("name", ""),
@@ -237,12 +238,14 @@ def _build_display_df(df: pd.DataFrame) -> pd.DataFrame:
             "E": _fmt_num(r.get("e_score")),
             "V": _fmt_num(r.get("v_score")),
             "★": "★" if froth else "",
+            "⚠": "⚠" if s_flag else "",
             cols["fwd_pe"]: _fmt_num(r.get("forward_pe")),
             cols["ps"]: _fmt_num(r.get("ps_ratio")),
             cols["rev"]: _fmt_pct(r.get("revenue_yoy_growth")),
             cols["roe"]: _fmt_pct(r.get("roe")),
             "_decile": d,
             "_froth": froth,
+            "_s_flag": s_flag,
         })
     return pd.DataFrame(rows)
 
@@ -254,13 +257,21 @@ def _is_true(val: object) -> bool:
 
 def top5_display_df(leg_df: pd.DataFrame) -> pd.DataFrame:
     """Top-5 ARF rows formatted as all-string display columns for ``st.dataframe``."""
-    top = leg_df.sort_values("arf", ascending=False, na_position="last").head(5)[
-        ["ticker", "name", "decile", "arf", "froth_flag"]
-    ].copy()
+    cols = ["ticker", "name", "decile", "arf", "froth_flag"]
+    has_sflag = "solvency_stress_flag" in leg_df.columns
+    if has_sflag:
+        cols.append("solvency_stress_flag")
+    top = leg_df.sort_values("arf", ascending=False, na_position="last").head(5)[cols].copy()
     top["D"] = top["decile"].apply(lambda d: f"D{int(d)}" if pd.notna(d) else "—")
     top["ARF"] = top["arf"].apply(lambda v: f"{float(v):.1f}" if pd.notna(v) else "—")
     top["★"] = top["froth_flag"].apply(lambda f: "★" if (pd.notna(f) and bool(f)) else "")
-    return top[["ticker", "name", "D", "ARF", "★"]]
+    out_cols = ["ticker", "name", "D", "ARF", "★"]
+    if has_sflag:
+        top["⚠"] = top["solvency_stress_flag"].apply(
+            lambda f: "⚠" if (pd.notna(f) and bool(f)) else ""
+        )
+        out_cols.append("⚠")
+    return top[out_cols]
 
 
 def _row_style(row: pd.Series) -> list[str]:
@@ -293,7 +304,9 @@ def render_table(df: pd.DataFrame) -> None:
     horizontally-scrollable box — it flows with the page instead of floating.
     """
     display = _build_display_df(df)
-    styled = display.style.apply(_row_style, axis=1).hide(["_decile", "_froth"], axis="columns")
+    styled = display.style.apply(_row_style, axis=1).hide(
+        ["_decile", "_froth", "_s_flag"], axis="columns"
+    )
     if is_mobile():
         html = styled.hide(axis="index").to_html()
         st.markdown(
@@ -337,7 +350,8 @@ def scatter_plot(df: pd.DataFrame, leg_name: str) -> go.Figure:
         v_lbl = "V" if is_en else "V分"
         return (
             f"<b>{row['ticker']}</b> — {row.get('name', '')}<br>"
-            f"ARF {_fmt_num(row.get('arf'))}  D{d}  {'★' if _is_true(row.get('froth_flag')) else ''}<br>"
+            f"ARF {_fmt_num(row.get('arf'))}  D{d}  {'★' if _is_true(row.get('froth_flag')) else ''}"
+            f"{' ⚠S-FLAG' if _is_true(row.get('solvency_stress_flag')) else ''}<br>"
             f"{e_lbl} {_fmt_num(row.get('e_score'))}  {v_lbl} {_fmt_num(row.get('v_score'))}<br>"
             f"P/S {ps}  ROE {roe}"
         )

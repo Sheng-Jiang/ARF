@@ -28,11 +28,33 @@ def _to_naive(ts: pd.Timestamp) -> pd.Timestamp:
     return ts.tz_localize(None) if ts.tzinfo is not None else ts
 
 
+def _extract_income_line(income: pd.DataFrame | None, labels: tuple[str, ...]) -> float | None:
+    """Return the most recent non-null value for the first matching income-statement row."""
+    if income is None or income.empty:
+        return None
+    for label in labels:
+        if label not in income.index:
+            continue
+        series = income.loc[label].dropna()
+        if series.empty:
+            continue
+        val = _safe(series.sort_index(ascending=False).iloc[0])
+        if val is not None:
+            return val
+    return None
+
+
 @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
 def _yf_fetch(ticker: str) -> tuple[dict, yf.Ticker]:
     """Fetch yfinance info dict and return it alongside the Ticker object."""
     t = yf.Ticker(ticker)
     return t.info or {}, t
+
+
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
+def _yf_income_stmt(t: yf.Ticker) -> pd.DataFrame | None:
+    """Fetch the income statement with retry/backoff (all yfinance calls are retried)."""
+    return t.income_stmt
 
 
 def _eps_forward_growth(info: dict) -> float | None:
@@ -61,7 +83,7 @@ def calculate_ev_sales_5yr_percentile(t: yf.Ticker, info: dict) -> float | None:
     if current_ev_sales is None or not shares:
         return None
     try:
-        income = t.income_stmt
+        income = _yf_income_stmt(t)
         if income is None or income.empty or "Total Revenue" not in income.index:
             return None
         rev_series = income.loc["Total Revenue"].dropna().sort_index(ascending=False)
@@ -109,6 +131,43 @@ def calculate_ev_sales_5yr_percentile(t: yf.Ticker, info: dict) -> float | None:
         return None
 
 
+def populate_solvency_inputs(
+    result: StockData,
+    info: dict,
+    t: yf.Ticker | None,
+    ticker: str,
+) -> None:
+    """Populate the balance-sheet inputs for the S-Flag from yfinance.
+
+    Values are left in the reporting currency (``financial_currency``); the
+    USD threshold comparison happens in ``arf.scoring.compute_arf``.
+    ``operating_income`` is deliberately left None when neither info nor the
+    income statement provides it — falling back to operating cash flow would
+    overstate interest coverage (CFO adds back D&A and excludes cash interest).
+    """
+    result.operating_income = _safe(info.get("operatingIncome"))
+    result.total_debt = _safe(info.get("totalDebt"))
+    result.total_cash = _safe(info.get("totalCash"))
+    result.ebitda = _safe(info.get("ebitda"))
+
+    income: pd.DataFrame | None = None
+    if t is not None:
+        try:
+            income = _yf_income_stmt(t)
+        except Exception as exc:
+            log.warning("income_stmt solvency extract failed for %s: %s", ticker, exc)
+    if income is not None and not income.empty:
+        int_exp = _extract_income_line(
+            income, ("Interest Expense", "Interest Expense Non Operating")
+        )
+        if int_exp is not None:
+            result.interest_expense = abs(int_exp)
+        if result.operating_income is None:
+            result.operating_income = _extract_income_line(
+                income, ("Operating Income", "EBIT")
+            )
+
+
 def fetch_us(entry: UniverseEntry, as_of: date) -> StockData:
     """Fetch market data and fundamentals for a US-listed stock."""
     result = StockData(ticker=entry.ticker, as_of_date=as_of, currency="USD", fx_rate_usd=1.0)
@@ -133,7 +192,7 @@ def fetch_us(entry: UniverseEntry, as_of: date) -> StockData:
         result.revenue_ttm = _safe(info.get("totalRevenue"))
         result.revenue_yoy_growth = _safe(info.get("revenueGrowth"))
         result.gross_margin = _safe(info.get("grossMargins"))
-        result.operating_income = _safe(info.get("operatingIncome") or info.get("operatingCashflow"))
+        populate_solvency_inputs(result, info, t, entry.ticker)
         result.net_income = _safe(info.get("netIncomeToCommon"))
         result.free_cash_flow = _safe(info.get("freeCashflow"))
         result.total_equity = _safe(info.get("bookValue"))

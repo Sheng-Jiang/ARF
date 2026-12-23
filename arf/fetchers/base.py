@@ -22,6 +22,10 @@ class StockData:
     net_income_excl_nonrecurring: float | None = None  # 扣非, China names
     free_cash_flow: float | None = None
     total_equity: float | None = None
+    total_debt: float | None = None
+    total_cash: float | None = None
+    ebitda: float | None = None
+    interest_expense: float | None = None
     roe: float | None = None
     roic: float | None = None
 

@@ -44,6 +44,12 @@ def _stock_data_to_dict(sd: StockData) -> dict:
         "revenue_ttm": sd.revenue_ttm,
         "revenue_yoy_growth": sd.revenue_yoy_growth,
         "gross_margin": sd.gross_margin,
+        # Solvency inputs for the S-Flag (reporting-currency basis).
+        "operating_income": sd.operating_income,
+        "total_debt": sd.total_debt,
+        "total_cash": sd.total_cash,
+        "ebitda": sd.ebitda,
+        "interest_expense": sd.interest_expense,
         "roe": sd.roe,
         "free_cash_flow": sd.free_cash_flow,
         "net_income_excl_nr": sd.net_income_excl_nonrecurring,
@@ -166,6 +172,7 @@ def _build_scoring_df(
             d["pure_play_pct"] = e.pure_play_pct
             d["policy_premium"] = e.policy_premium
             d["cohort"] = e.cohort
+            d["off_balance_sheet_stress"] = e.off_balance_sheet_stress
         else:
             d["leg"] = "Unknown"
             d["layer"] = None
@@ -173,6 +180,7 @@ def _build_scoring_df(
             d["pure_play_pct"] = 0.0
             d["policy_premium"] = False
             d["cohort"] = "watch"
+            d["off_balance_sheet_stress"] = False
         # Alias revenue_yoy_growth as revenue_ntm_growth for e_score
         d["revenue_ntm_growth"] = d.get("revenue_yoy_growth")
         rows.append(d)

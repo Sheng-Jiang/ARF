@@ -270,3 +270,25 @@ def test_gemini_technical_and_forecast_handle_pd_na():
     )
     assert p_null == 0.5
 
+
+def test_solvency_stress_flag_pd_na_in_webapp_ui_and_pyarrow():
+    df = _duckdb_nullable_snapshot()
+    df["solvency_stress_flag"] = pd.array([False, True, pd.NA], dtype="boolean")
+
+    display = _build_display_df(df)
+    assert "⚠" in display.columns
+    ticker_col = "Ticker" if "Ticker" in display.columns else "代码"
+    assert display.loc[display[ticker_col] == "PLTR", "⚠"].iloc[0] == "⚠"
+    assert display.loc[display[ticker_col] == "NEW1", "⚠"].iloc[0] == ""
+    pa.Table.from_pandas(display.drop(columns=["_decile", "_froth", "_s_flag"]))
+
+    top = top5_display_df(df)
+    assert "⚠" in top.columns
+    assert top.loc[top["ticker"] == "PLTR", "⚠"].iloc[0] == "⚠"
+    assert top.loc[top["ticker"] == "NEW1", "⚠"].iloc[0] == ""
+    pa.Table.from_pandas(top)
+
+    fig = scatter_plot(df, "US")
+    assert len(fig.data) == 1
+
+

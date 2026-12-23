@@ -25,6 +25,7 @@ class GateVerdict(StrEnum):
     """Outcome of the Outside-Model G3 mechanical risk gate."""
     PASSED = "PASSED"
     BLOCKED_FROTH = "BLOCKED_FROTH"
+    BLOCKED_SOLVENCY = "BLOCKED_SOLVENCY"
     BLOCKED_HURDLE = "BLOCKED_HURDLE"
     BLOCKED_VALUATION_STRETCH = "BLOCKED_VALUATION_STRETCH"
     BLOCKED_INSUFFICIENT_CRITERIA = "BLOCKED_INSUFFICIENT_CRITERIA"
@@ -114,6 +115,7 @@ class QuantFactorSnapshot(BaseModel):
     e_score: float | None = None
     v_score: float | None = None
     froth_flag: bool = False
+    solvency_stress_flag: bool = False
     roe: float | None = None
     forward_pe: float | None = None
     ps_ratio: float | None = None
