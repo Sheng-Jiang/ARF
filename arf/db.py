@@ -275,6 +275,7 @@ CREATE TABLE IF NOT EXISTS candidate_pool (
 _SCHEMA_INVESTMENT_THESES = """
 CREATE TABLE IF NOT EXISTS investment_theses (
     thesis_id               TEXT        PRIMARY KEY,
+    idr_id                  TEXT,
     ticker                  TEXT        NOT NULL,
     as_of_date              DATE        NOT NULL,
     thesis_type             TEXT        NOT NULL,  -- 'long_opportunity', 'garp_value', 'froth_short', 'neutral_watch'
@@ -454,6 +455,9 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "net_debt_to_ebitda": "DOUBLE",
         "interest_coverage": "DOUBLE",
         "solvency_stress_flag": "BOOLEAN",
+    },
+    "investment_theses": {
+        "idr_id": "TEXT",
     },
 }
 
@@ -1158,14 +1162,15 @@ def upsert_thesis(
     conn.execute(
         """
         INSERT OR REPLACE INTO investment_theses (
-            thesis_id, ticker, as_of_date, thesis_type, title,
+            thesis_id, idr_id, ticker, as_of_date, thesis_type, title,
             bull_case, bear_case, synthesis, valuation_entry_zone,
             invalidation_criteria, confidence_score, catalysts_json,
             model, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
             thesis["thesis_id"],
+            thesis.get("idr_id"),
             thesis["ticker"],
             thesis["as_of_date"],
             thesis.get("thesis_type", "long_opportunity"),
@@ -1194,15 +1199,22 @@ def query_theses(
     clauses = []
     params = []
     if ticker is not None:
-        clauses.append("ticker = ?")
+        clauses.append("t.ticker = ?")
         params.append(ticker)
     if thesis_type is not None:
-        clauses.append("thesis_type = ?")
+        clauses.append("t.thesis_type = ?")
         params.append(thesis_type)
 
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     return conn.execute(
-        f"SELECT * FROM investment_theses {where} ORDER BY created_at DESC LIMIT {int(limit)}",
+        f"""
+        SELECT t.*, i.gate_verdict, i.recommended_action
+        FROM investment_theses t
+        LEFT JOIN investment_decision_records i ON i.idr_id = t.idr_id
+        {where}
+        ORDER BY t.created_at DESC
+        LIMIT {int(limit)}
+        """,
         params,
     ).fetchdf()
 
@@ -1494,9 +1506,9 @@ def upsert_idr(
             # while still refreshing the link and metadata below.
             desired_stage = _normalize_stage(state["current_stage"])
 
-        # Empty values are passed through as empty strings; update_opportunity_stage
-        # merges them onto the stored row, so an IDR with no name cannot
-        # overwrite a friendly name with the ticker.
+        # Identity fields omit `_UNSET` when blank. Operational fields may
+        # be explicitly cleared with an empty string; None can also clear
+        # pointer fields such as latest_idr_id.
         update_opportunity_stage(
             conn,
             ticker=str(ticker),
@@ -1576,10 +1588,10 @@ def update_opportunity_stage(
 
     if existing:
         ex_name, ex_leg, ex_layer, ex_idr, ex_zone, ex_inval, ex_notes = existing
-        final_name = ex_name or ticker if name is _UNSET else str(name or "")
-        final_leg = ex_leg or "US" if leg is _UNSET else str(leg or "")
-        final_layer = ex_layer or "L3" if layer is _UNSET else str(layer or "")
-        final_idr = ex_idr if latest_idr_id is _UNSET else latest_idr_id
+        final_name = ex_name or ticker if name is _UNSET else str(name).strip() or ex_name or ticker
+        final_leg = ex_leg or "US" if leg is _UNSET else str(leg).strip() or ex_leg or "US"
+        final_layer = ex_layer or "L3" if layer is _UNSET else str(layer).strip() or ex_layer or "L3"
+        final_idr = ex_idr if latest_idr_id is _UNSET or latest_idr_id is None else latest_idr_id
         final_zone = ex_zone or "" if valuation_entry_zone is _UNSET else str(valuation_entry_zone or "")
         final_inval = ex_inval or "" if invalidation_criteria is _UNSET else str(invalidation_criteria or "")
         final_notes = ex_notes or "" if notes is _UNSET else str(notes or "")

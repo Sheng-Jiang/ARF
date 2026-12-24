@@ -22,20 +22,23 @@ def _extract_json_payload(text: str) -> dict[str, Any]:
     """Robustly extract a JSON dictionary from a model response."""
     text = (text or "").strip()
     try:
-        return json.loads(text)
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else {}
     except Exception:
         pass
     match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
     if match:
         try:
-            return json.loads(match.group(1))
+            parsed = json.loads(match.group(1))
+            return parsed if isinstance(parsed, dict) else {}
         except Exception:
             pass
     first_brace = text.find("{")
     last_brace = text.rfind("}")
     if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
         try:
-            return json.loads(text[first_brace : last_brace + 1])
+            parsed = json.loads(text[first_brace : last_brace + 1])
+            return parsed if isinstance(parsed, dict) else {}
         except Exception:
             pass
     return {}

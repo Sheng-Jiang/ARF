@@ -7,7 +7,11 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from arf.agent.radar import discover_supply_chain_candidates, scan_valuation_anomalies
+from arf.agent.radar import (
+    _extract_json_payload,
+    discover_supply_chain_candidates,
+    scan_valuation_anomalies,
+)
 from arf.agent.schemas import (
     CandidateCompany,
     CIODecisionPacket,
@@ -22,8 +26,10 @@ from arf.agent.schemas import (
     WatchdogAlert,
 )
 from arf.agent.thesis import (
+    _confidence_score,
     _has_quantitative_invalidation,
     _text_arguments,
+    _text_field,
     compile_investment_decision_record,
     generate_opportunity_card,
 )
@@ -154,6 +160,13 @@ def test_thesis_text_and_invalidation_normalization():
     assert _has_quantitative_invalidation("Gross margin compresses below 70%")
     assert not _has_quantitative_invalidation("no invalidation set")
     assert not _has_quantitative_invalidation("Risks exist")
+    assert not _has_quantitative_invalidation("Sentiment drops ahead of the 2027 guide")
+    assert _has_quantitative_invalidation("Gross margin compression is below 70 percent")
+    assert _text_arguments(["Moat", None, ["bad"]], "fallback")[1] == ["Moat"]
+    assert _text_field(["Forward P/E < 26", "ARF D4-D6"]) == "Forward P/E < 26\n\nARF D4-D6"
+    assert _confidence_score(None) == 50.0
+    assert _confidence_score("82.5") == 82.5
+    assert _extract_json_payload('[{"thesis_type":"garp_value"}]') == {}
 
 
 def test_generate_opportunity_card_mock(agent_test_db):

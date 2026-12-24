@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import uuid
@@ -30,7 +31,13 @@ THESIS_MODEL = os.getenv("GEMINI_FLASH_MODEL", "gemini-3.8-flash")
 def _text_arguments(value: object, fallback: str) -> tuple[str, list[str]]:
     """Normalize model debate fields into card text and IDR argument lists."""
     if isinstance(value, list):
-        parts = [str(item).strip() for item in value if str(item).strip()]
+        parts = [
+            str(item).strip()
+            for item in value
+            if item is not None
+            and not isinstance(item, (dict, list, tuple, set))
+            and str(item).strip()
+        ]
     elif isinstance(value, str):
         parts = [part.strip() for part in value.split("\n\n") if part.strip()]
     else:
@@ -44,7 +51,50 @@ def _has_quantitative_invalidation(value: object) -> bool:
     text = str(value or "").strip()
     if len(text) < 20:
         return False
-    return bool(re.search(r"\d|%|\bbps\b|[<>]=?|below|above|drops?|cuts?|compresses?", text, re.I))
+    return bool(
+        re.search(
+            r"(?:"
+            r"\d+(?:\.\d+)?\s*(?:%|bps|basis points)"
+            r"|(?:>|<|=)\s*\d+(?:\.\d+)?"
+            r"|(?:below|above|under|over|at most|at least)\s+\d+(?:\.\d+)?"
+            r"|(?:drops?|declines?|cuts?|compress(?:es|ion)?)\s+(?:below|above|under|over|to|by)\s+\d+(?:\.\d+)?"
+            r")",
+            text,
+            re.I,
+        )
+    )
+
+
+def _text_field(value: object, fallback: str = "") -> str:
+    """Coerce model text fields while rejecting containers and null values."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        text, _ = _text_arguments(value, fallback)
+        return text
+    return fallback
+
+
+def _confidence_score(value: object) -> float:
+    try:
+        score = float(value)
+    except (TypeError, ValueError):
+        return 50.0
+    if not math.isfinite(score):
+        return 50.0
+    return max(0.0, min(100.0, score))
+
+
+def _text_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [
+        str(item).strip()
+        for item in value
+        if item is not None
+        and not isinstance(item, (dict, list, tuple, set))
+        and str(item).strip()
+    ]
 
 
 _THESIS_SYSTEM_PROMPT = """You are a senior buy-side tech investment analyst specializing in the global AI hardware and software value chain (Jensen Huang's 5-layer cake).
@@ -243,11 +293,13 @@ def compile_investment_decision_record(
     roe_val = quant_profile.get("roe")
     hurdle_met = bool(roe_val is not None and roe_val >= cost_of_equity)
     thesis_type = parsed.get("thesis_type", "neutral_watch")
-    if thesis_type not in {"long_opportunity", "garp_value", "froth_short", "neutral_watch"}:
+    if not isinstance(thesis_type, str) or thesis_type not in {
+        "long_opportunity", "garp_value", "froth_short", "neutral_watch"
+    }:
         thesis_type = "neutral_watch"
-    invalidation_criteria = parsed.get("invalidation_criteria", "")
-    if not isinstance(invalidation_criteria, str):
-        invalidation_criteria = str(invalidation_criteria or "")
+    invalidation_criteria = _text_field(
+        parsed.get("invalidation_criteria"), ""
+    )
 
     if is_froth and thesis_type in ("long_opportunity", "garp_value"):
         gate_verdict = GateVerdict.BLOCKED_FROTH
@@ -306,16 +358,16 @@ def compile_investment_decision_record(
         ],
         bull_arguments=bull_args,
         bear_arguments=bear_args,
-        deliberation_synthesis=parsed.get("synthesis", ""),
+        deliberation_synthesis=_text_field(parsed.get("synthesis")),
         gate_verdict=gate_verdict,
         gate_details=gate_details,
         froth_flag=is_froth,
         hurdle_met=hurdle_met,
         recommended_action=recommended_action,
-        valuation_entry_zone=parsed.get("valuation_entry_zone", ""),
+        valuation_entry_zone=_text_field(parsed.get("valuation_entry_zone")),
         invalidation_criteria=invalidation_criteria,
-        confidence_score=float(parsed.get("confidence_score", 50.0)),
-        catalysts=parsed.get("catalysts", []),
+        confidence_score=_confidence_score(parsed.get("confidence_score", 50.0)),
+        catalysts=_text_list(parsed.get("catalysts")),
         citations=citations,
         model=THESIS_MODEL,
     )
@@ -328,15 +380,15 @@ def compile_investment_decision_record(
         layer=layer,
         as_of_date=data_as_of.isoformat(),
         thesis_type=thesis_type,
-        title=parsed.get("title", f"Investment Thesis for {ticker}"),
+        title=_text_field(parsed.get("title"), f"Investment Thesis for {ticker}"),
         quant_profile=_quant_snapshot(quant_profile),
         bull_case=bull_case_raw,
         bear_case=bear_case_raw,
-        synthesis=parsed.get("synthesis", ""),
-        valuation_entry_zone=parsed.get("valuation_entry_zone", ""),
+        synthesis=_text_field(parsed.get("synthesis")),
+        valuation_entry_zone=_text_field(parsed.get("valuation_entry_zone")),
         invalidation_criteria=invalidation_criteria,
-        confidence_score=float(parsed.get("confidence_score", 50.0)),
-        catalysts=parsed.get("catalysts", []),
+        confidence_score=_confidence_score(parsed.get("confidence_score", 50.0)),
+        catalysts=_text_list(parsed.get("catalysts")),
         citations=citations,
         model=THESIS_MODEL,
         idr_id=idr_id,
