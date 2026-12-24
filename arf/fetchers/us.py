@@ -11,6 +11,7 @@ from arf.config import UniverseEntry
 from arf.fetchers.base import StockData
 
 log = logging.getLogger(__name__)
+_INCOME_NOT_SUPPLIED = object()
 
 
 def _safe(val: object) -> float | None:
@@ -57,6 +58,38 @@ def _yf_income_stmt(t: yf.Ticker) -> pd.DataFrame | None:
     return t.income_stmt
 
 
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
+def _yf_history(t: yf.Ticker) -> pd.DataFrame:
+    """Fetch five-year history with retry/backoff."""
+    return t.history(period="5y", interval="3mo")
+
+
+def fetch_income_stmt(
+    t: yf.Ticker,
+    ticker: str,
+) -> pd.DataFrame | None:
+    """Fetch once, with warning-level retry failure handling."""
+    try:
+        return _yf_income_stmt(t)
+    except Exception as exc:
+        log.warning("income_stmt fetch failed for %s: %s", ticker, exc)
+        return None
+
+
+def calculate_revenue_3yr_cagr(income_stmt: pd.DataFrame | None) -> float | None:
+    """Calculate three-year revenue CAGR from annual income-statement history."""
+    if income_stmt is None or income_stmt.empty or "Total Revenue" not in income_stmt.index:
+        return None
+    series = income_stmt.loc["Total Revenue"].dropna().sort_index(ascending=False)
+    if len(series) < 4:
+        return None
+    newest = _safe(series.iloc[0])
+    oldest = _safe(series.iloc[3])
+    if newest is None or oldest is None or newest <= 0 or oldest <= 0:
+        return None
+    return (newest / oldest) ** (1.0 / 3.0) - 1.0
+
+
 def _eps_forward_growth(info: dict) -> float | None:
     """Compute 1yr forward EPS growth from forwardEps / trailingEps.
 
@@ -70,27 +103,39 @@ def _eps_forward_growth(info: dict) -> float | None:
     return _safe(info.get("earningsGrowth"))
 
 
-def calculate_ev_sales_5yr_percentile(t: yf.Ticker, info: dict) -> float | None:
+def calculate_ev_sales_5yr_percentile(
+    t: yf.Ticker,
+    info: dict,
+    income_stmt: pd.DataFrame | None | object = _INCOME_NOT_SUPPLIED,
+    fx_rate_usd: float | None = None,
+    financial_fx_usd: float | None = None,
+) -> float | None:
     """Compute EV/Sales 5yr percentile from yfinance historical data.
 
     Uses historical P/S (price × shares / annual revenue) as a proxy for EV/Sales,
     since historical debt/cash data is not available from the yfinance free tier.
     Compares the current EV/Sales (enterpriseToRevenue) against the resulting
     distribution to produce a 0–100 percentile rank.
+
+    ``income_stmt=None`` explicitly means the statement was already fetched
+    and unavailable. Omitting ``income_stmt`` triggers a standalone fetch.
     """
     current_ev_sales = _safe(info.get("enterpriseToRevenue"))
     shares = _safe(info.get("sharesOutstanding"))
     if current_ev_sales is None or not shares:
         return None
     try:
-        income = _yf_income_stmt(t)
+        if income_stmt is _INCOME_NOT_SUPPLIED:
+            income = _yf_income_stmt(t)
+        else:
+            income = income_stmt if isinstance(income_stmt, pd.DataFrame) else None
         if income is None or income.empty or "Total Revenue" not in income.index:
             return None
         rev_series = income.loc["Total Revenue"].dropna().sort_index(ascending=False)
         if len(rev_series) == 0:
             return None
 
-        hist = t.history(period="5y", interval="3mo")
+        hist = _yf_history(t)
         if hist.empty or len(hist) < 4:
             return None
 
@@ -108,7 +153,9 @@ def calculate_ev_sales_5yr_percentile(t: yf.Ticker, info: dict) -> float | None:
             price = _safe(row["Close"])
             if price is None:
                 continue
-            mktcap = price * shares
+            trading_fx = _safe(fx_rate_usd) or 1.0
+            reporting_fx = _safe(financial_fx_usd) or trading_fx
+            mktcap = price * shares * reporting_fx / trading_fx
             dt_naive = _to_naive(pd.Timestamp(dt))
             # Use the most recent annual revenue report within 90 days after this quarter
             rev = None
@@ -136,6 +183,7 @@ def populate_solvency_inputs(
     info: dict,
     t: yf.Ticker | None,
     ticker: str,
+    income_stmt: pd.DataFrame | None | object = _INCOME_NOT_SUPPLIED,
 ) -> None:
     """Populate the balance-sheet inputs for the S-Flag from yfinance.
 
@@ -144,6 +192,9 @@ def populate_solvency_inputs(
     ``operating_income`` is deliberately left None when neither info nor the
     income statement provides it — falling back to operating cash flow would
     overstate interest coverage (CFO adds back D&A and excludes cash interest).
+
+    Passing ``income_stmt=None`` explicitly means it was already fetched and
+    unavailable; omitting ``income_stmt`` triggers a standalone fetch.
     """
     result.operating_income = _safe(info.get("operatingIncome"))
     result.total_debt = _safe(info.get("totalDebt"))
@@ -151,7 +202,9 @@ def populate_solvency_inputs(
     result.ebitda = _safe(info.get("ebitda"))
 
     income: pd.DataFrame | None = None
-    if t is not None:
+    if income_stmt is not _INCOME_NOT_SUPPLIED:
+        income = income_stmt if isinstance(income_stmt, pd.DataFrame) else None
+    elif t is not None:
         try:
             income = _yf_income_stmt(t)
         except Exception as exc:
@@ -192,7 +245,10 @@ def fetch_us(entry: UniverseEntry, as_of: date) -> StockData:
         result.revenue_ttm = _safe(info.get("totalRevenue"))
         result.revenue_yoy_growth = _safe(info.get("revenueGrowth"))
         result.gross_margin = _safe(info.get("grossMargins"))
-        populate_solvency_inputs(result, info, t, entry.ticker)
+        income_stmt = fetch_income_stmt(t, entry.ticker)
+        populate_solvency_inputs(
+            result, info, t, entry.ticker, income_stmt=income_stmt
+        )
         result.net_income = _safe(info.get("netIncomeToCommon"))
         result.free_cash_flow = _safe(info.get("freeCashflow"))
         result.total_equity = _safe(info.get("bookValue"))
@@ -200,20 +256,20 @@ def fetch_us(entry: UniverseEntry, as_of: date) -> StockData:
         result.roic = _safe(info.get("returnOnAssets"))
         result.forward_pe = _safe(info.get("forwardPE"))
         result.eps_2yr_cagr = _eps_forward_growth(info)
-        result.revenue_3yr_cagr = _safe(info.get("revenueGrowth"))
+        result.revenue_3yr_cagr = calculate_revenue_3yr_cagr(income_stmt)
         result.revenue_ntm = _safe(info.get("totalRevenue"))
         result.ps_ratio = _safe(info.get("priceToSalesTrailing12Months"))
         result.ev_sales = _safe(info.get("enterpriseToRevenue"))
         result.data_source = "yfinance"
 
-        # Per-share FCF → absolute (yfinance sometimes returns per-share)
-        if (result.free_cash_flow is not None
-                and result.shares_outstanding is not None
-                and abs(result.free_cash_flow) < 1e6):
-            result.free_cash_flow = result.free_cash_flow * result.shares_outstanding
-
         # EV/Sales 5yr percentile from historical yfinance data
-        ev_pct = calculate_ev_sales_5yr_percentile(t, info)
+        ev_pct = calculate_ev_sales_5yr_percentile(
+            t,
+            info,
+            income_stmt=income_stmt,
+            fx_rate_usd=result.fx_rate_usd,
+            financial_fx_usd=result.financial_fx_usd,
+        )
         if ev_pct is not None:
             result.ev_sales_5yr_percentile = ev_pct
 

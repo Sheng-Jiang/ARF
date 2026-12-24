@@ -12,7 +12,11 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 from arf.config import UniverseEntry
 from arf.fetchers.base import StockData
 from arf.fetchers.fx import get_fx_rates
-from arf.fetchers.us import calculate_ev_sales_5yr_percentile, populate_solvency_inputs
+from arf.fetchers.us import (
+    calculate_ev_sales_5yr_percentile,
+    fetch_income_stmt,
+    populate_solvency_inputs,
+)
 
 log = logging.getLogger(__name__)
 
@@ -272,10 +276,19 @@ def _fetch_hk_or_adr(entry: UniverseEntry, as_of: date) -> StockData:
 
         t = yf.Ticker(entry.ticker)
         # S-Flag balance-sheet inputs, in reporting currency (see scoring).
-        populate_solvency_inputs(result, info, t, entry.ticker)
+        income_stmt = fetch_income_stmt(t, entry.ticker)
+        populate_solvency_inputs(
+            result, info, t, entry.ticker, income_stmt=income_stmt
+        )
 
         # Calculate EV/Sales 5-year percentile
-        ev_pct = calculate_ev_sales_5yr_percentile(t, info)
+        ev_pct = calculate_ev_sales_5yr_percentile(
+            t,
+            info,
+            income_stmt=income_stmt,
+            fx_rate_usd=result.fx_rate_usd,
+            financial_fx_usd=result.financial_fx_usd,
+        )
         if ev_pct is not None:
             result.ev_sales_5yr_percentile = ev_pct
     except Exception as exc:
