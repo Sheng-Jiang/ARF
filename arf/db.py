@@ -1506,9 +1506,9 @@ def upsert_idr(
             # while still refreshing the link and metadata below.
             desired_stage = _normalize_stage(state["current_stage"])
 
-        # Identity fields omit `_UNSET` when blank. Operational fields may
-        # be explicitly cleared with an empty string; None can also clear
-        # pointer fields such as latest_idr_id.
+        # Identity fields omit `_UNSET` when blank. Empty strings explicitly
+        # clear operational text fields. On update, None preserves the existing
+        # latest_idr_id link rather than clearing it.
         update_opportunity_stage(
             conn,
             ticker=str(ticker),

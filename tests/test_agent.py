@@ -44,6 +44,7 @@ from arf.db import (
     query_candidates,
     query_idrs,
     query_opportunity_states,
+    query_theses,
     upsert_snapshot,
 )
 
@@ -219,6 +220,11 @@ def test_generate_opportunity_card_mock(agent_test_db):
             assert idr_df.iloc[0]["idr_id"] == card.idr_id
             assert idr_df.iloc[0]["gate_verdict"] == "PASSED"
             assert idr_df.iloc[0]["recommended_action"] == "BUY_ZONE"
+
+            thesis_df = query_theses(conn, ticker="NVDA")
+            assert len(thesis_df) == 1
+            assert thesis_df.iloc[0]["idr_id"] == card.idr_id
+            assert thesis_df.iloc[0]["gate_verdict"] == "PASSED"
 
             st_df = query_opportunity_states(conn, stage="thesis_formulated")
             assert len(st_df) == 1

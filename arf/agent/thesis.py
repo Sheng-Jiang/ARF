@@ -406,6 +406,7 @@ def compile_investment_decision_record(
             # at an IDR that never landed is a dangling audit reference.
             upsert_thesis(conn, {
                 "thesis_id": card.thesis_id,
+                "idr_id": idr_id,
                 "ticker": card.ticker,
                 "as_of_date": data_as_of,
                 "thesis_type": card.thesis_type,
