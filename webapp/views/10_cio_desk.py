@@ -489,6 +489,34 @@ with tab_barometer:
                 ),
             )
 
+        from arf.value_chain import simulate_counterfactual
+
+        graph_source = "US:L3"
+        graph_magnitude = capex_shock / 100.0
+        graph_impacts = simulate_counterfactual(
+            graph_source,
+            graph_magnitude,
+            direction="upstream",
+        )
+        graph_rows = [
+            {"month": month, "node": node, "impact": impact}
+            for month, impacts in graph_impacts.items()
+            for node, impact in impacts.items()
+            if abs(impact) > 1e-6
+        ]
+        if graph_rows:
+            st.caption(
+                tr(
+                    "🌐 网络因果图传导（确定性、只读）",
+                    "🌐 Network causal transmission (deterministic, read-only)",
+                )
+            )
+            st.dataframe(
+                pd.DataFrame(graph_rows).sort_values(["month", "impact"]),
+                use_container_width=True,
+                hide_index=True,
+            )
+
     # ── AI-CIO Autonomous Decision Packet & Thesis Watchdog ───────────────────
     st.markdown(
         tr(

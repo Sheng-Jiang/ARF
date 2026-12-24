@@ -23,15 +23,44 @@ def _connect_db(db_path: Path = Path("data/arf.db")) -> duckdb.DuckDBPyConnectio
     Read-only safety is enforced by ``query_quant_database``'s SELECT-only validation.
     """
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    read_only = False
     try:
         conn = duckdb.connect(str(db_path))
     except duckdb.ConnectionException:
         conn = duckdb.connect(str(db_path), read_only=True)
+        read_only = True
 
     try:
         conn.execute("SELECT 1 FROM snapshots LIMIT 0")
-    except duckdb.CatalogException:
+        snapshot_columns = {row[0] for row in conn.execute("DESCRIBE snapshots").fetchall()}
+        required_columns = {
+            "cohort",
+            "operating_income",
+            "total_debt",
+            "total_cash",
+            "ebitda",
+            "interest_expense",
+            "net_debt_to_ebitda",
+            "interest_coverage",
+            "solvency_stress_flag",
+            "financial_currency",
+            "financial_fx_usd",
+        }
+        if not required_columns.issubset(snapshot_columns):
+            conn.close()
+            if read_only:
+                raise RuntimeError(
+                    f"DuckDB schema at {db_path} requires migration, but the database "
+                    "was opened read-only; retry after the active writer releases its lock."
+                )
+            return init_db(db_path)
+    except duckdb.CatalogException as exc:
         conn.close()
+        if read_only:
+            raise RuntimeError(
+                f"DuckDB schema at {db_path} requires migration, but the database "
+                "was opened read-only; retry after the active writer releases its lock."
+            ) from exc
         return init_db(db_path)
     return conn
 

@@ -26,6 +26,7 @@ dependencies = [
     "akshare>=1.16.81",
     "pysocks>=1.7.1",
     "backtrader==1.9.78.123",
+    "networkx>=3.6.1",
 ]
 
 [project.optional-dependencies]

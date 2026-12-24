@@ -185,3 +185,92 @@ layers:
       - name: "优必选（港股）"
         ticker: "9880.HK"
         source: extra
+
+# Typed causal edges for deterministic in-memory shock propagation.
+# source/target use region-prefixed 5-layer nodes. elasticity is a signed
+# transmission coefficient in [-1, 1]; substitution_lag is measured in months.
+edges:
+  - source: US:L1
+    target: US:L2
+    elasticity: 0.35
+    substitution_lag: 6
+    region: US
+    chokepoint: power
+  - source: US:L1
+    target: US:L3
+    elasticity: 0.45
+    substitution_lag: 3
+    region: US
+    chokepoint: power
+  - source: China:L1
+    target: China:L2
+    elasticity: 0.30
+    substitution_lag: 6
+    region: China
+    chokepoint: power
+  - source: China:L1
+    target: China:L3
+    elasticity: 0.40
+    substitution_lag: 3
+    region: China
+    chokepoint: power
+  - source: US:L2
+    target: US:L3
+    elasticity: 0.55
+    substitution_lag: 2
+    region: US
+    chokepoint: HBM
+  - source: US:L2
+    target: China:L3
+    elasticity: 0.30
+    substitution_lag: 3
+    region: cross-region
+    chokepoint: HBM
+  - source: China:L2
+    target: China:L3
+    elasticity: 0.50
+    substitution_lag: 3
+    region: China
+    chokepoint: optics
+  - source: China:L2
+    target: US:L3
+    elasticity: 0.25
+    substitution_lag: 4
+    region: cross-region
+    chokepoint: optics
+  - source: EU:L2
+    target: US:L2
+    elasticity: 0.65
+    substitution_lag: 12
+    region: EU
+    chokepoint: EUV
+  - source: EU:L2
+    target: China:L2
+    elasticity: 0.60
+    substitution_lag: 12
+    region: EU
+    chokepoint: EUV
+  - source: US:L3
+    target: US:L4
+    elasticity: 0.60
+    substitution_lag: 1
+    region: US
+    chokepoint: cloud
+  - source: China:L3
+    target: China:L4
+    elasticity: 0.55
+    substitution_lag: 1
+    region: China
+    chokepoint: cloud
+  - source: US:L4
+    target: US:L5
+    elasticity: 0.50
+    substitution_lag: 2
+    region: US
+    chokepoint: models
+  - source: China:L4
+    target: China:L5
+    elasticity: 0.50
+    substitution_lag: 2
+    region: China
+    chokepoint: models

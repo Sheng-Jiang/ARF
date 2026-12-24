@@ -5,12 +5,21 @@ from unittest.mock import MagicMock, patch
 import duckdb
 import pandas as pd
 import pytest
+from pydantic import ValidationError
 
 from arf.agent.radar import discover_supply_chain_candidates, scan_valuation_anomalies
 from arf.agent.schemas import (
+    CandidateCompany,
+    CIODecisionPacket,
     DecisionAction,
     GateVerdict,
+    InvestmentDecisionRecord,
+    KillCondition,
+    OpportunityCard,
     OpportunityStage,
+    ProposalTicket,
+    QuantFactorSnapshot,
+    WatchdogAlert,
 )
 from arf.agent.thesis import (
     compile_investment_decision_record,
@@ -468,3 +477,40 @@ def test_connect_db_concurrency_with_open_app_connection(agent_test_db):
         assert rows[0]["cnt"] == 2
     finally:
         app_conn.close()
+
+
+def test_agent_schema_models_preserve_docstrings_and_forbid_extra_fields():
+    models = (
+        KillCondition,
+        CandidateCompany,
+        QuantFactorSnapshot,
+        InvestmentDecisionRecord,
+        OpportunityCard,
+        WatchdogAlert,
+        ProposalTicket,
+        CIODecisionPacket,
+    )
+    assert all(model.__doc__ for model in models)
+
+    with pytest.raises(ValidationError):
+        CandidateCompany(ticker="TEST", unexpected_field=True)
+
+
+def test_connect_db_does_not_migrate_read_only_legacy_database(tmp_path, monkeypatch):
+    db_path = tmp_path / "legacy.duckdb"
+    connection = MagicMock()
+
+    def connect(_path, read_only=False):
+        if not read_only:
+            raise duckdb.ConnectionException("database is locked")
+        return connection
+
+    monkeypatch.setattr("arf.agent.tools.duckdb.connect", connect)
+    monkeypatch.setattr(
+        "arf.agent.tools.init_db",
+        lambda _path: pytest.fail("must not attempt read-write migration"),
+    )
+
+    with pytest.raises(RuntimeError, match="opened read-only"):
+        _connect_db(db_path)
+    connection.close.assert_called_once()

@@ -124,6 +124,7 @@ def _quant_snapshot(quant_profile: dict) -> QuantFactorSnapshot:
         data["as_of_date"] = ""
     else:
         data["as_of_date"] = str(as_of)[:10]
+    data = {key: value for key, value in data.items() if key in QuantFactorSnapshot.model_fields}
     return QuantFactorSnapshot(**data)
 
 
