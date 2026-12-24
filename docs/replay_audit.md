@@ -20,8 +20,10 @@ tool, not a portfolio backtest or a promise of future returns.
   entries are excluded. The default includes only the core cohort.
   `--min-common` applies to each separate group; groups below the minimum are
   omitted.
-- Forward returns use the first available positive close on or after the
-  snapshot date and target horizon. Both closes must be on or before
+- Forward returns use the last available positive close on or before the
+  snapshot date as the start price and the first available positive close on or
+  after the target horizon as the realized close. Tickers without a close on or
+  before the snapshot date are excluded. Both closes must be on or before
   `--as-of`; if realized prices are not yet available by that date, the result
   is omitted rather than filled with a later close.
 - Horizons are calendar days, and the realized close is the first trading
