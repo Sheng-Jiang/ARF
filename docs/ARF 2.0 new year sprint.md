@@ -1,6 +1,6 @@
 # ARF 2.0 New Year Sprint Plan
 
-- **Status:** Current plan — **Waves 1A, 1B & 2 shipped & deployed; Waves 3 & 4 upcoming**
+- **Status:** Current plan — **Waves 1A, 1B & 2 shipped & deployed; Wave 3 implemented; thesis-gate hardening shipped; Wave 4 upcoming**
 - **Last updated:** 2026-12-24
 - **Anchor docs:**
   - [ADR-001: Code-First Ontology](./ADR-001-Next-Gen-Modeling-and-Lightweight-Ontology-for-Agents.md)
@@ -31,10 +31,14 @@ This sprint translates the 2026 cross-repo architecture review (`ARCH-REVIEW-202
 | **Wave 1A** | 2026-12-23 | **Done** | PR #31 (`856b8f4`) | **Universe v2.0 expansion (+32 thematic watch names) & strict schema:** Expanded `config/universe.yaml` via `scripts/build_pool_universe.py` to 148 total entries (core 50/50 US/China pool untouched). Upgraded `UniverseEntry` in `arf/config.py` to Pydantic v2 `BaseModel` with `ConfigDict(extra="forbid")`, `Theme` literal, `get_theme()`, and `off_balance_sheet_stress`. |
 | **Wave 1B** | 2026-12-23 | **Done** | PR #31 (`856b8f4`) | **Deterministic Eco-Mesh `S-Flag` engine & G3b gate:** Added solvency inputs to `arf/fetchers/{base,us,china}.py` and `_stock_data_to_dict` in `arf/run.py`; added 8 solvency columns + idempotent `_ADDED_COLUMNS` migration before `CREATE OR REPLACE VIEW snapshots` in `arf/db.py`; implemented `pd.NA`-safe 2-of-3 `S-Flag` in `arf/scoring.py`; wired `GateVerdict.BLOCKED_SOLVENCY` (G3b) and kill condition across `arf/agent/{schemas,tools,thesis,cio_loop}.py`. |
 | **Wave 2** | 2026-12-23 | **Done** | PR #31 (`856b8f4`) · Cloud Run | **v2.0 UI & Cloud Run rollout:** Side-by-side `★ Froth` & `⚠ S-Flag` badges (`webapp/ui.py`, `webapp/views/00_executive_overview.py`); `🌐 3-Pole Themes` tab (`webapp/views/01_valuation_leaderboard.py`, guarded with `UNIVERSE_PATH`); Eco-Mesh solvency stress presets (`webapp/views/10_cio_desk.py`). Live verification on 2026-12-23: pipeline `fff6836023fe40378aaf3a5b951bf44b` completed with 100 tickers OK / 0 failed; DuckDB migration and S-Flag columns were present. |
-| **Wave 3** | 2027-01-04 – 2027-01-12 | **In progress** | Local implementation | **Close ADR-001 Debt D1 — `networkx` causal value chain:** Upgrade `config/value_chain.yaml` and `arf/value_chain.py` to an in-memory `networkx.DiGraph` (DAG validation, cycle detection, 5-layer causal shock propagation across US/China/EU chokepoints, counterfactual stress testing in Dual Value Chain / CIO Desk views). Expand Pydantic `extra="forbid"` coverage across remaining config/model schemas. |
+| **Wave 3** | 2026-12-24 | **Implemented** | PR #32 (`eeca7bb`) | **Close ADR-001 Debt D1 — `networkx` causal value chain:** Added `config/value_chain.yaml` and `arf/value_chain.py` with an in-memory `networkx.DiGraph`, DAG/cycle validation, 5-layer causal shock propagation across US/China/EU nodes, and deterministic counterfactual simulation in the CIO Desk. |
+| **Hardening** | 2026-12-24 | **Done** | PR #34 (`1c4589f`) · PR #35 (`a3b57cd`) | **Fetcher and thesis hardening:** Deduplicated yfinance income-statement fetches, retried historical price fetches, normalized EV/Sales history by reporting currency, tightened 3-year CAGR/FCF handling, hardened G3 gates and malformed LLM output, persisted thesis-to-IDR links, and surfaced gate verdict badges in the Radar UI. |
 | **Wave 4** | 2027-01-13 – 2027-01-24 | **Planned** | Upcoming PR | **`config/skills/` templates & Q1 Flagship Memo data pack:** Distill reusable investment workflow templates inspired by Anthropic's *The AI Investment Firm*, including the 10-Point AI Biopharma Wet-Lab Diligence Scorecard, plus a deterministic Q1 2027 Flagship Memo (*Solvency & Vertical S-Curves*) data-pack exporter pulling 3-pole tables and `S-Flag` vs. `Froth` figures directly from DuckDB snapshots. |
 
 ### Notes on Shipped Waves (1A, 1B & 2)
+
+- **2026-12-24 fetcher hardening (PR #34):** fetched each yfinance income statement once per ticker and reused it for solvency and EV/Sales percentile extraction; added retried 5-year history fetches; normalized historical market cap into the reporting currency; replaced 1-year `revenueGrowth` misuse with a true 3-year revenue CAGR; removed the unreliable sub-$1M FCF rescale heuristic; and expanded focused fetcher tests.
+- **2026-12-24 thesis and lifecycle hardening (PR #35):** applied WACC hurdles consistently to long/GARP theses, strengthened froth/hurdle/invalidation gates, normalized top-level JSON and malformed text/list/number fields, allowed explicit lifecycle field clearing with `_UNSET` semantics, persisted `idr_id` from the compile/persist path, joined gate verdicts into thesis queries, and added Radar gate badges. The follow-up review pass fixed 11 review findings and ended with 439 tests passing and Ruff clean.
 
 - **`S-Flag` 2-of-3 deterministic triggers (`arf/scoring.py`):**
   1. Net Debt / EBITDA > 4.5×
@@ -89,7 +93,7 @@ Small follow-ups identified during PR #31 review and deployment — knock these 
 1. **First live v2.0 `arf-pipeline` execution (Wave 2 close-out):** Trigger `arf-pipeline` (gen `34`) on Cloud Run and inspect `gs://arf-data-ai-rf/arf.db` to confirm `_ADDED_COLUMNS` migration runs cleanly in production, US/HK/ADR solvency fields populate as expected, and `S-Flag` triggers calibrate sensibly (no false-positive floods or unexpected all-`NULL` columns).
 2. **Manual `off_balance_sheet_stress` curation & generator parity:** Tag SPV/RVG-exposed names (e.g., neoclouds with material off-balance-sheet guarantees) with `off_balance_sheet_stress: true` in [config/universe.yaml](../config/universe.yaml), and update [scripts/build_pool_universe.py](../scripts/build_pool_universe.py) so regenerating the YAML preserves or emits that field instead of silently dropping it.
 3. **Standalone DB migration guard (`arf/agent/tools.py`):** `_connect_db` only calls `init_db` when `snapshots` is missing. If a standalone script opens a pre-PR#31 DB directly via `get_stock_quant_profile` without running `init_db` first, it would hit a missing-column error on `solvency_stress_flag`. Guard or document clearly.
-4. **Deduplicate `income_stmt` fetches (`arf/fetchers/us.py`):** `populate_solvency_inputs` and `calculate_ev_sales_5yr_percentile` each call `_yf_income_stmt(t)`. Healthy tickers hit `yfinance`'s cache, while a failing `income_stmt` retries 3× twice (non-fatal). Pass the fetched frame through to cut retry latency in half on broken tickers.
+4. **Deduplicate `income_stmt` fetches (`arf/fetchers/us.py`) — Done (PR #34):** `fetch_income_stmt` now fetches once per ticker and passes the frame into solvency and EV/Sales percentile extraction.
 
 ---
 
@@ -107,6 +111,7 @@ Small follow-ups identified during PR #31 review and deployment — knock these 
 | Date | Milestone | Exit Criterion |
 | :--- | :--- | :--- |
 | **2026-12-23** | PR #31 merged & ARF v2.0 deployed | `main` at `856b8f4`; `arf-webapp-00065-pdc` & `arf-pipeline` gen `34` live |
+| **2026-12-24** | Fetcher and thesis hardening merged | PR #34 (`1c4589f`) and PR #35 (`a3b57cd`) merged; 439 tests green; Ruff clean |
 | **2026-12-28** | First live v2.0 weekly snapshot verified | `gs://arf-data-ai-rf/arf.db` audited for solvency coverage & `S-Flag` sanity |
 | **2027-01-12** | Wave 3 shipped (`networkx` value chain) | ADR-001 Debt D1 closed; DAG & shock tests green |
 | **2027-01-24** | Wave 4 shipped (`config/skills/` + data pack) | Templates validated; Flagship Memo exporter reproducible from DuckDB |
