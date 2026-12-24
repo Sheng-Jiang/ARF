@@ -41,9 +41,9 @@ class DecisionAction(StrEnum):
 
 
 class KillCondition(BaseModel):
+    """Machine-executable thesis invalidation predicate."""
     model_config = ConfigDict(extra="forbid")
 
-    """Machine-executable thesis invalidation predicate."""
     metric: str
     operator: Literal["<", "<=", ">", ">=", "=="]
     threshold: float | bool
@@ -89,9 +89,9 @@ class KillCondition(BaseModel):
 
 
 class CandidateCompany(BaseModel):
+    """A company discovered by the Radar Agent staged for qualification."""
     model_config = ConfigDict(extra="forbid")
 
-    """A company discovered by the Radar Agent staged for qualification."""
     ticker: str
     name: str = ""
     leg: Literal["US", "China"] = "US"
@@ -106,9 +106,9 @@ class CandidateCompany(BaseModel):
 
 
 class QuantFactorSnapshot(BaseModel):
+    """Quantitative baseline extracted from ARF engine tools."""
     model_config = ConfigDict(extra="forbid")
 
-    """Quantitative baseline extracted from ARF engine tools."""
     ticker: str
     name: str
     leg: str
@@ -137,14 +137,14 @@ class QuantFactorSnapshot(BaseModel):
 
 
 class InvestmentDecisionRecord(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
     """5-step causal Investment Decision Record (IDR) ensuring complete auditability.
     
     Modelled after WoW's Agent Decision Record (ADR), this structure bridges
     quantitative factor profiles, qualitative research deliberation, deterministic
     governance gates, and operational boundary conditions.
     """
+    model_config = ConfigDict(extra="forbid")
+
     idr_id: str
     ticker: str
     name: str
@@ -190,9 +190,9 @@ class InvestmentDecisionRecord(BaseModel):
 
 
 class OpportunityCard(BaseModel):
+    """Standardized institutional opportunity memo produced by the Agent."""
     model_config = ConfigDict(extra="forbid")
 
-    """Standardized institutional opportunity memo produced by the Agent."""
     thesis_id: str
     ticker: str
     name: str
@@ -222,9 +222,9 @@ class OpportunityCard(BaseModel):
 
 
 class WatchdogAlert(BaseModel):
+    """Structured alert emitted by the Executable Thesis Watchdog."""
     model_config = ConfigDict(extra="forbid")
 
-    """Structured alert emitted by the Executable Thesis Watchdog."""
     ticker: str
     name: str = ""
     alert_type: Literal[
@@ -240,9 +240,9 @@ class WatchdogAlert(BaseModel):
 
 
 class ProposalTicket(BaseModel):
+    """Actionable trade or research proposal for portfolio construction."""
     model_config = ConfigDict(extra="forbid")
 
-    """Actionable trade or research proposal for portfolio construction."""
     ticker: str
     name: str = ""
     leg: str = "US"
@@ -267,9 +267,9 @@ class ProposalTicket(BaseModel):
 
 
 class CIODecisionPacket(BaseModel):
+    """Push-first daily or event-driven decision packet from the Autonomous CIO."""
     model_config = ConfigDict(extra="forbid")
 
-    """Push-first daily or event-driven decision packet from the Autonomous CIO."""
     packet_id: str
     as_of_date: str
     regime_summary: str
