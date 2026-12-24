@@ -283,7 +283,11 @@ def _fetch_hk_or_adr(entry: UniverseEntry, as_of: date) -> StockData:
 
         # Calculate EV/Sales 5-year percentile
         ev_pct = calculate_ev_sales_5yr_percentile(
-            t, info, income_stmt=income_stmt
+            t,
+            info,
+            income_stmt=income_stmt,
+            fx_rate_usd=result.fx_rate_usd,
+            financial_fx_usd=result.financial_fx_usd,
         )
         if ev_pct is not None:
             result.ev_sales_5yr_percentile = ev_pct

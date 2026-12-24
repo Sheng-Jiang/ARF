@@ -4,7 +4,12 @@ from datetime import date
 import pandas as pd
 
 from arf.fetchers.base import StockData
-from arf.fetchers.us import calculate_ev_sales_5yr_percentile, populate_solvency_inputs
+from arf.fetchers.us import (
+    calculate_ev_sales_5yr_percentile,
+    calculate_revenue_3yr_cagr,
+    fetch_income_stmt,
+    populate_solvency_inputs,
+)
 
 
 class _FakeTicker:
@@ -18,16 +23,29 @@ class _FakeTicker:
         return self._income
 
     def history(self, **kwargs) -> pd.DataFrame:
-        return pd.DataFrame()
+        return pd.DataFrame(
+            {"Close": [100.0, 105.0, 110.0, 115.0]},
+            index=pd.to_datetime(
+                ["2025-12-31", "2025-09-30", "2025-06-30", "2025-03-31"]
+            ),
+        )
+
+
+class _RaisingTicker:
+    @property
+    def income_stmt(self) -> pd.DataFrame:
+        raise RuntimeError("income statement unavailable")
 
 
 def _income_stmt() -> pd.DataFrame:
     return pd.DataFrame(
         {
-            "2025-12-31": [-4e9, 1e9],
-            "2024-12-31": [-3e9, 0.5e9],
+            "2025-12-31": [-4e9, 1e9, 100e9],
+            "2024-12-31": [-3e9, 0.5e9, 80e9],
+            "2023-12-31": [-2e9, 0.4e9, 60e9],
+            "2022-12-31": [-1e9, 0.3e9, 40e9],
         },
-        index=["Interest Expense", "Operating Income"],
+        index=["Interest Expense", "Operating Income", "Total Revenue"],
     )
 
 
@@ -79,8 +97,7 @@ def test_income_statement_is_reused_without_a_second_fetch():
         "sharesOutstanding": 100e6,
     }
 
-    # Populate first: this is the sole income-statement fetch.
-    income = ticker.income_stmt
+    income = fetch_income_stmt(ticker, "CRWV")
     assert ticker.income_stmt_accesses == 1
     populate_solvency_inputs(sd, info, ticker, "CRWV", income_stmt=income)
 
@@ -88,5 +105,31 @@ def test_income_statement_is_reused_without_a_second_fetch():
         ticker, info, income_stmt=income
     )
 
-    assert ev_pct is None
+    assert ev_pct == 100.0
     assert ticker.income_stmt_accesses == 1
+
+
+def test_fetch_income_stmt_returns_none_after_retries():
+    assert fetch_income_stmt(_RaisingTicker(), "X") is None
+
+
+def test_revenue_3yr_cagr_uses_four_annual_revenue_points():
+    assert calculate_revenue_3yr_cagr(_income_stmt()) == (100.0 / 40.0) ** (1.0 / 3.0) - 1.0
+
+
+def test_ev_sales_history_is_normalized_to_reporting_currency():
+    ticker = _FakeTicker(_income_stmt())
+    info = {
+        "enterpriseToRevenue": 0.00034,
+        "sharesOutstanding": 1e4,
+    }
+
+    percentile = calculate_ev_sales_5yr_percentile(
+        ticker,
+        info,
+        income_stmt=_income_stmt(),
+        fx_rate_usd=1.0,
+        financial_fx_usd=32.0,
+    )
+
+    assert percentile == 25.0
