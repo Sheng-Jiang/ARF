@@ -23,6 +23,7 @@ from arf.fund import (
     QuantModel,
     RiskLimits,
     Scorecard,
+    SessionRecord,
     Signal,
     apply_limits,
     blend_signals,
@@ -31,6 +32,7 @@ from arf.fund import (
 )
 from arf.fund.backtest import replay_grid
 from arf.fund.clock import BarClock, DailyClock, LiveClock
+from arf.fund.models import Order
 from arf.fund.pipeline import assess_fund
 
 
@@ -255,14 +257,10 @@ class TestRegistry:
         }
 
     def test_fund_data_models_reject_unknown_fields(self):
-        with pytest.raises(ValidationError):
-            Signal(
-                model_name="arf",
-                ticker="NVDA",
-                date="2026-06-01",
-                value=0.5,
-                unexpected_field="boom",
-            )
+        representative_models = (Signal, Order, SessionRecord, Scorecard)
+        for model in representative_models:
+            with pytest.raises(ValidationError):
+                model.model_validate({"unexpected_field": "boom"})
 
     def test_model_inheritance_and_approach(self):
         for cls in ALPHA_MODEL_REGISTRY.values():
