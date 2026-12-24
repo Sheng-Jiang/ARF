@@ -987,7 +987,53 @@ class TestInvestmentDecisionRecords:
         assert t1_df.iloc[0]["idr_id"] == "idr-1"
 
 
+class TestThesisGatePersistence:
+    def test_query_theses_joined_gate_verdict(self, conn):
+        upsert_idr(conn, {
+            "idr_id": "idr-badge-1",
+            "ticker": "NVDA",
+            "as_of_date": date(2026, 6, 1),
+            "gate_verdict": "BLOCKED_FROTH",
+            "recommended_action": "AVOID_FROTH",
+        })
+        upsert_thesis(conn, {
+            "thesis_id": "th-badge-1",
+            "idr_id": "idr-badge-1",
+            "ticker": "NVDA",
+            "as_of_date": date(2026, 6, 1),
+            "thesis_type": "long_opportunity",
+            "title": "NVDA thesis",
+        })
+
+        row = query_theses(conn, ticker="NVDA").iloc[0]
+        assert row["idr_id"] == "idr-badge-1"
+        assert row["gate_verdict"] == "BLOCKED_FROTH"
+        assert row["recommended_action"] == "AVOID_FROTH"
+
+
 class TestOpportunityStates:
+    def test_update_opportunity_stage_can_explicitly_clear_fields(self, conn):
+        update_opportunity_stage(
+            conn,
+            ticker="CLEAR_ME",
+            stage="invalidated",
+            valuation_entry_zone="P/E < 20",
+            invalidation_criteria="Revenue drops below 80%",
+            notes="Original note",
+        )
+        update_opportunity_stage(
+            conn,
+            ticker="CLEAR_ME",
+            stage="invalidated",
+            valuation_entry_zone="",
+            invalidation_criteria="",
+            notes="",
+        )
+        row = query_opportunity_states(conn, stage="invalidated").iloc[0]
+        assert row["valuation_entry_zone"] == ""
+        assert row["invalidation_criteria"] == ""
+        assert row["notes"] == ""
+
     def test_stage_lifecycle_transitions(self, conn):
         update_opportunity_stage(
             conn, ticker="300308.SZ", stage="discovered",
