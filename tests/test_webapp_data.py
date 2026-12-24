@@ -5,6 +5,7 @@ import duckdb
 import pytest
 
 from arf.db import (
+    _SCHEMA_FORECAST_REVISIONS,
     _SCHEMA_FORECASTS,
     _SCHEMA_POOL_CHANGES,
     _SCHEMA_POOL_MEMBERSHIP,
@@ -118,6 +119,7 @@ class TestPoolConfigFallback:
 class TestForecastAndSupplyChainLoading:
     def test_load_forecasts_and_supply_chain(self, wired):
         wired.execute(_SCHEMA_FORECASTS)
+        wired.execute(_SCHEMA_FORECAST_REVISIONS)
         wired.execute(_SCHEMA_SUPPLY_CHAIN_LINKS)
 
         upsert_supply_chain_links(wired, [
@@ -156,17 +158,27 @@ class TestForecastAndSupplyChainLoading:
     def test_forecast_history_is_point_in_time(self, wired):
         """The replay needs every revision visible at the session date, not just the latest."""
         wired.execute(_SCHEMA_FORECASTS)
+        wired.execute(_SCHEMA_FORECAST_REVISIONS)
         rows = [
             {"ticker": "NVDA", "as_of_date": "2026-05-01", "horizon_days": 90,
-             "predicted_rev_growth": 0.40, "model_version": "v1.0"},
+             "predicted_rev_growth": 0.40, "model_version": "v1.0",
+             "created_at": "2026-05-01 20:00:00"},
             {"ticker": "NVDA", "as_of_date": "2026-06-01", "horizon_days": 90,
-             "predicted_rev_growth": 0.55, "model_version": "v1.0"},
+             "predicted_rev_growth": 0.55, "model_version": "v1.0",
+             "created_at": "2026-06-01 20:00:00"},
         ]
         upsert_forecasts(wired, rows)
+        upsert_forecasts(wired, [
+            {"ticker": "NVDA", "as_of_date": "2026-05-01", "horizon_days": 90,
+             "predicted_rev_growth": 0.60, "model_version": "v1.0",
+             "created_at": "2026-07-01 20:00:00"},
+        ])
 
         history = webapp_data.load_forecast_history(date(2026, 5, 15))
         assert len(history) == 1
         assert str(history.iloc[0]["as_of_date"])[:10] == "2026-05-01"
+        assert history.iloc[0]["predicted_rev_growth"] == 0.40
+        assert history.iloc[0]["revision"] == 1
 
-        assert len(webapp_data.load_forecast_history()) == 2
+        assert len(webapp_data.load_forecast_history()) == 3
 

@@ -10,6 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from arf.cio import build_cockpit, default_mandate_path, run_replay
+from arf.db import init_db, upsert_forecasts
 from arf.fund import (
     ALPHA_MODEL_REGISTRY,
     AlphaModel,
@@ -535,6 +536,68 @@ class TestARFForecastModel:
         assert june.components["fair_value_p50"] == 150.0
         assert july.metadata["forecast_date"] == "2026-07-01"
         assert july.components["fair_value_p50"] == 165.0
+
+    def test_latest_visible_revision_wins_same_forecast_key(self):
+        frame = pd.DataFrame([
+            {
+                "ticker": "NVDA",
+                "as_of_date": "2026-06-01",
+                "horizon_days": 90,
+                "predicted_rev_growth": 0.30,
+                "expected_beat_pct": 0.05,
+                "eps_surprise_prob": 0.60,
+                "revision_velocity_14d": 0.01,
+                "fair_value_p50": 130.0,
+                "expected_return_p50": 0.10,
+                "regime_breakout_prob": 0.50,
+                "model_version": "v1.0",
+                "created_at": "2026-06-01 20:00:00",
+                "revision": 1,
+            },
+            {
+                "ticker": "NVDA",
+                "as_of_date": "2026-06-01",
+                "horizon_days": 90,
+                "predicted_rev_growth": 0.50,
+                "expected_beat_pct": 0.20,
+                "eps_surprise_prob": 0.80,
+                "revision_velocity_14d": 0.05,
+                "fair_value_p50": 175.0,
+                "expected_return_p50": 0.30,
+                "regime_breakout_prob": 0.75,
+                "model_version": "v1.0",
+                "created_at": "2026-06-01 20:00:00",
+                "revision": 2,
+            },
+        ])
+
+        signal = ARFForecastModel(forecasts_df=frame).predict(
+            "NVDA",
+            "2026-06-15",
+            _DummyPriceClient(),
+        )
+
+        assert signal.components["fair_value_p50"] == 175.0
+        assert signal.components["expected_beat_pct"] == 0.20
+
+    def test_db_loader_reads_append_only_forecast_history(self, tmp_path: Path):
+        db_path = tmp_path / "forecast_history.db"
+        conn = init_db(db_path)
+        key = {
+            "ticker": "NVDA",
+            "as_of_date": date(2026, 6, 1),
+            "horizon_days": 90,
+            "model_version": "v1.0",
+            "created_at": "2026-06-01 20:00:00",
+        }
+        upsert_forecasts(conn, [{**key, "predicted_rev_growth": 0.30}])
+        upsert_forecasts(conn, [{**key, "predicted_rev_growth": 0.50}])
+        conn.close()
+
+        history = ARFForecastModel._load_from_db(db_path)
+
+        assert history["revision"].tolist() == [1, 2]
+        assert history["predicted_rev_growth"].tolist() == [0.30, 0.50]
 
     def test_abstain_on_missing_or_empty(self, sample_forecasts_df: pd.DataFrame):
         client = _DummyPriceClient()

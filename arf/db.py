@@ -383,6 +383,38 @@ CREATE TABLE IF NOT EXISTS forecasts (
 )
 """
 
+_SCHEMA_FORECAST_REVISIONS = """
+CREATE TABLE IF NOT EXISTS forecast_revisions (
+    ticker                  TEXT        NOT NULL,
+    as_of_date              DATE        NOT NULL,
+    horizon_days            INTEGER     NOT NULL,
+    predicted_rev_growth    DOUBLE,
+    consensus_rev_growth    DOUBLE,
+    expected_beat_pct       DOUBLE,
+    eps_surprise_prob       DOUBLE,
+    revision_velocity_14d   DOUBLE,
+    revision_velocity_30d   DOUBLE,
+    fair_value_p10          DOUBLE,
+    fair_value_p50          DOUBLE,
+    fair_value_p90          DOUBLE,
+    expected_return_p50     DOUBLE,
+    regime_breakout_prob    DOUBLE,
+    chip_concentration_ratio DOUBLE,
+    model_version           TEXT        NOT NULL,
+    created_at              TIMESTAMP   NOT NULL,
+    revision                INTEGER     NOT NULL,
+    PRIMARY KEY (ticker, as_of_date, horizon_days, model_version, revision)
+)
+"""
+
+_FORECAST_COLUMNS = (
+    "ticker, as_of_date, horizon_days, predicted_rev_growth, "
+    "consensus_rev_growth, expected_beat_pct, eps_surprise_prob, "
+    "revision_velocity_14d, revision_velocity_30d, fair_value_p10, "
+    "fair_value_p50, fair_value_p90, expected_return_p50, "
+    "regime_breakout_prob, chip_concentration_ratio, model_version, created_at"
+)
+
 
 def init_db(path: Path = Path("data/arf.db")) -> duckdb.DuckDBPyConnection:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -406,12 +438,37 @@ def init_db(path: Path = Path("data/arf.db")) -> duckdb.DuckDBPyConnection:
     conn.execute(_SCHEMA_OPPORTUNITY_STATE)
     conn.execute(_SCHEMA_SUPPLY_CHAIN_LINKS)
     conn.execute(_SCHEMA_FORECASTS)
+    conn.execute(_SCHEMA_FORECAST_REVISIONS)
+    _migrate_legacy_forecasts_to_revisions(conn)
     from arf.news.storage import init_news_table
     init_news_table(conn)
     _add_missing_columns(conn)
     conn.execute(_VIEW_SNAPSHOTS)
     _mark_stale_runs_interrupted(conn)
     return conn
+
+
+def _migrate_legacy_forecasts_to_revisions(
+    conn: duckdb.DuckDBPyConnection,
+) -> None:
+    """Seed revision 1 for forecasts written before the append-only ledger."""
+
+    conn.execute(
+        f"""
+        INSERT INTO forecast_revisions ({_FORECAST_COLUMNS}, revision)
+        SELECT {_FORECAST_COLUMNS}, 1
+        FROM forecasts f
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM forecast_revisions r
+            WHERE r.ticker = f.ticker
+              AND r.as_of_date = f.as_of_date
+              AND r.horizon_days = f.horizon_days
+              AND r.model_version = f.model_version
+              AND r.revision = 1
+        )
+        """
+    )
 
 
 def _migrate_legacy_snapshots_table(conn: duckdb.DuckDBPyConnection) -> None:
@@ -1731,67 +1788,77 @@ def upsert_forecasts(
     conn: duckdb.DuckDBPyConnection,
     forecasts: list[dict],
 ) -> None:
-    """Insert or replace multi-horizon forecast rows."""
+    """Append each forecast version and refresh the latest-value table."""
     if not forecasts:
         return
     ts = datetime.now(UTC).replace(tzinfo=None)
-    for f in forecasts:
-        ticker = str(f["ticker"]).strip().upper()
-        as_of = f["as_of_date"]
+    prepared: list[tuple[tuple[object, ...], tuple[object, ...]]] = []
+    for forecast in forecasts:
+        ticker = str(forecast["ticker"]).strip().upper()
+        as_of = forecast["as_of_date"]
         if isinstance(as_of, str):
             as_of = date.fromisoformat(as_of[:10])
-        horizon = int(f.get("horizon_days", 90))
-        model_ver = str(f.get("model_version", "v1.0"))
-        created = f.get("created_at") or ts
+        horizon = int(forecast.get("horizon_days", 90))
+        model_ver = str(forecast.get("model_version", "v1.0"))
+        created = forecast.get("created_at") or ts
 
-        def _val(d: dict, key: str) -> float | None:
-            v = d.get(key)
-            if v is None or pd.isna(v):
-                return None
-            try:
-                return float(v)
-            except (TypeError, ValueError):
-                return None
-
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO forecasts (
-                ticker, as_of_date, horizon_days,
-                predicted_rev_growth, consensus_rev_growth, expected_beat_pct,
-                eps_surprise_prob, revision_velocity_14d, revision_velocity_30d,
-                fair_value_p10, fair_value_p50, fair_value_p90,
-                expected_return_p50, regime_breakout_prob, chip_concentration_ratio,
-                model_version, created_at
-            ) VALUES (
-                ?, ?, ?,
-                ?, ?, ?,
-                ?, ?, ?,
-                ?, ?, ?,
-                ?, ?, ?,
-                ?, ?
-            )
-            """,
-            [
-                ticker,
-                as_of,
-                horizon,
-                _val(f, "predicted_rev_growth"),
-                _val(f, "consensus_rev_growth"),
-                _val(f, "expected_beat_pct"),
-                _val(f, "eps_surprise_prob"),
-                _val(f, "revision_velocity_14d"),
-                _val(f, "revision_velocity_30d"),
-                _val(f, "fair_value_p10"),
-                _val(f, "fair_value_p50"),
-                _val(f, "fair_value_p90"),
-                _val(f, "expected_return_p50"),
-                _val(f, "regime_breakout_prob"),
-                _val(f, "chip_concentration_ratio"),
-                model_ver,
-                created,
-            ],
+        values: tuple[object, ...] = (
+            ticker,
+            as_of,
+            horizon,
+            _forecast_float_value(forecast, "predicted_rev_growth"),
+            _forecast_float_value(forecast, "consensus_rev_growth"),
+            _forecast_float_value(forecast, "expected_beat_pct"),
+            _forecast_float_value(forecast, "eps_surprise_prob"),
+            _forecast_float_value(forecast, "revision_velocity_14d"),
+            _forecast_float_value(forecast, "revision_velocity_30d"),
+            _forecast_float_value(forecast, "fair_value_p10"),
+            _forecast_float_value(forecast, "fair_value_p50"),
+            _forecast_float_value(forecast, "fair_value_p90"),
+            _forecast_float_value(forecast, "expected_return_p50"),
+            _forecast_float_value(forecast, "regime_breakout_prob"),
+            _forecast_float_value(forecast, "chip_concentration_ratio"),
+            model_ver,
+            created,
         )
-    conn.commit()
+        prepared.append((values, (ticker, as_of, horizon, model_ver)))
+
+    conn.begin()
+    try:
+        for values, key in prepared:
+            revision = conn.execute(
+                """
+                SELECT COALESCE(MAX(revision), 0) + 1
+                FROM forecast_revisions
+                WHERE ticker = ? AND as_of_date = ? AND horizon_days = ?
+                  AND model_version = ?
+                """,
+                list(key),
+            ).fetchone()[0]
+            conn.execute(
+                f"INSERT INTO forecast_revisions ({_FORECAST_COLUMNS}, revision) "
+                f"VALUES ({', '.join('?' for _ in range(18))})",
+                [*values, revision],
+            )
+            conn.execute(
+                f"INSERT OR REPLACE INTO forecasts ({_FORECAST_COLUMNS}) "
+                f"VALUES ({', '.join('?' for _ in range(17))})",
+                list(values),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def _forecast_float_value(forecast: dict, key: str) -> float | None:
+    value = forecast.get(key)
+    if value is None or pd.isna(value):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def query_forecasts(
@@ -1821,6 +1888,36 @@ def query_forecasts(
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     return conn.execute(
         f"SELECT * FROM forecasts {where} ORDER BY as_of_date DESC, expected_beat_pct DESC NULLS LAST",
+        params,
+    ).fetchdf()
+
+
+def query_forecast_revisions(
+    conn: duckdb.DuckDBPyConnection,
+    ticker: str | None = None,
+    as_of_date: date | str | None = None,
+) -> pd.DataFrame:
+    """Query append-only forecast revisions, optionally filtered by ticker/date."""
+
+    clauses = []
+    params: list[object] = []
+    if ticker is not None:
+        clauses.append("ticker = ?")
+        params.append(ticker.strip().upper())
+    if as_of_date is not None:
+        target_date = (
+            as_of_date
+            if isinstance(as_of_date, date)
+            else date.fromisoformat(str(as_of_date)[:10])
+        )
+        clauses.append("as_of_date = ?")
+        params.append(target_date)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return conn.execute(
+        f"""
+        SELECT * FROM forecast_revisions {where}
+        ORDER BY as_of_date, ticker, horizon_days, model_version, revision
+        """,
         params,
     ).fetchdf()
 

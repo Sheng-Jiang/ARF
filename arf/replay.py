@@ -1,0 +1,447 @@
+"""Point-in-time replay and forward-performance audit for ARF snapshots."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Literal
+
+import duckdb
+import pandas as pd
+from pydantic import BaseModel, ConfigDict, Field
+
+from arf.db import init_db
+
+SCORING_LEGS = {"US", "China"}
+
+
+class ReplayConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    horizons_days: tuple[int, ...] = (30, 90, 365)
+    min_common_tickers: int = Field(default=10, ge=2)
+    core_only: bool = True
+
+
+class FactorStabilityRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    leg: str
+    cohort: str
+    factor: str
+    from_date: date
+    to_date: date
+    common_ticker_count: int
+    rank_correlation: float | None
+
+
+class ForwardPerformanceRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    leg: str
+    cohort: str
+    horizon_days: int
+    snapshot_date: date
+    factor: str
+    sample_count: int
+    information_coefficient: float | None
+    mean_realized_return: float | None
+
+
+class ReplayAudit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    as_of_date: date
+    first_snapshot_date: date | None
+    latest_snapshot_date: date | None
+    snapshot_count: int
+    revision_runs_checked: int
+    snapshot_rows_checked: int
+    stability: list[FactorStabilityRow] = Field(default_factory=list)
+    forward_performance: list[ForwardPerformanceRow] = Field(default_factory=list)
+
+
+def resolve_replay_end(
+    conn: duckdb.DuckDBPyConnection,
+    as_of: date | None = None,
+) -> date:
+    row = conn.execute(
+        """
+        SELECT MAX(as_of_date)
+        FROM snapshots
+        WHERE as_of_date <= COALESCE(?, (SELECT MAX(as_of_date) FROM snapshots))
+        """,
+        [as_of],
+    ).fetchone()
+    if row is None or row[0] is None:
+        raise ValueError("Snapshots table is empty")
+    return row[0]
+
+
+def point_in_time_snapshot(
+    conn: duckdb.DuckDBPyConnection,
+    as_of: date,
+) -> pd.DataFrame:
+    """Return the latest complete snapshot visible by the replay cutoff.
+
+    A rerun only suppresses revisions published after ``as_of``. Revisions
+    without a fetched timestamp are legacy rows and remain visible.
+    """
+
+    return conn.execute(
+        """
+        WITH visible AS (
+            SELECT *
+            FROM snapshot_revisions
+            WHERE as_of_date <= ?
+              AND (fetched_at IS NULL OR CAST(fetched_at AS DATE) <= ?)
+        ),
+        whole_runs AS (
+            SELECT r.*
+            FROM visible r
+            JOIN (
+                SELECT as_of_date, MAX(revision) AS revision
+                FROM visible
+                GROUP BY as_of_date
+            ) latest
+              ON r.as_of_date = latest.as_of_date
+             AND r.revision = latest.revision
+        )
+        SELECT *
+        FROM whole_runs
+        WHERE as_of_date = (SELECT MAX(as_of_date) FROM whole_runs)
+        """,
+        [as_of, as_of],
+    ).fetchdf()
+
+
+def snapshot_dates(
+    conn: duckdb.DuckDBPyConnection,
+    end: date,
+) -> list[date]:
+    rows = conn.execute(
+        """
+        SELECT DISTINCT as_of_date
+        FROM snapshot_revisions
+        WHERE as_of_date <= ?
+          AND (fetched_at IS NULL OR CAST(fetched_at AS DATE) <= ?)
+        ORDER BY as_of_date
+        """,
+        [end, end],
+    ).fetchall()
+    return [row[0] for row in rows]
+
+
+def point_in_time_snapshot_dates(
+    conn: duckdb.DuckDBPyConnection,
+    end: date,
+) -> list[date]:
+    """Return dates for complete whole-run revisions visible by ``end``."""
+
+    rows = conn.execute(
+        """
+        WITH visible AS (
+            SELECT as_of_date, revision
+            FROM snapshot_revisions
+            WHERE as_of_date <= ?
+              AND (fetched_at IS NULL OR CAST(fetched_at AS DATE) <= ?)
+        ),
+        runs AS (
+            SELECT as_of_date, MAX(revision) AS revision
+            FROM visible
+            GROUP BY as_of_date
+        )
+        SELECT as_of_date
+        FROM runs
+        ORDER BY as_of_date
+        """,
+        [end, end],
+    ).fetchall()
+    return [row[0] for row in rows]
+
+
+def _rank_correlation(
+    left: pd.Series,
+    right: pd.Series,
+    min_count: int,
+) -> float | None:
+    pair = pd.concat([left, right], axis=1).dropna()
+    if len(pair) < min_count:
+        return None
+    if pair.iloc[:, 0].nunique() < 2 or pair.iloc[:, 1].nunique() < 2:
+        return None
+    result = pair.iloc[:, 0].corr(pair.iloc[:, 1], method="spearman")
+    return float(result) if pd.notna(result) else None
+
+
+def _comparable_cohorts(frame: pd.DataFrame, config: ReplayConfig) -> pd.DataFrame:
+    comparable = frame.copy()
+    if "leg" not in comparable:
+        comparable["leg"] = "unknown"
+    else:
+        comparable["leg"] = comparable["leg"].fillna("unknown").astype(str)
+    comparable = comparable[comparable["leg"].isin(SCORING_LEGS)]
+    if "cohort" not in comparable:
+        comparable["cohort"] = "core"
+    else:
+        comparable["cohort"] = comparable["cohort"].fillna("core").astype(str)
+    if config.core_only:
+        comparable = comparable[comparable["cohort"] == "core"]
+    return comparable
+
+
+def compute_factor_stability(
+    conn: duckdb.DuckDBPyConnection,
+    end: date,
+    config: ReplayConfig,
+    factors: tuple[str, ...] = ("arf", "e_score", "v_score", "implied_growth_gap"),
+) -> list[FactorStabilityRow]:
+    """Measure rank stability between consecutive point-in-time snapshots."""
+
+    rows: list[FactorStabilityRow] = []
+    previous: tuple[date, pd.DataFrame] | None = None
+    for snapshot_date in point_in_time_snapshot_dates(conn, end):
+        frame = point_in_time_snapshot(conn, snapshot_date)
+        if frame.empty:
+            continue
+        frame = _comparable_cohorts(frame, config)
+        if previous is not None:
+            previous_date, previous_frame = previous
+            previous_groups = {
+                (str(leg), str(cohort)): group.set_index("ticker")
+                for (leg, cohort), group in previous_frame.groupby(
+                    ["leg", "cohort"], dropna=False, sort=True
+                )
+            }
+            current_groups = {
+                (str(leg), str(cohort)): group.set_index("ticker")
+                for (leg, cohort), group in frame.groupby(
+                    ["leg", "cohort"], dropna=False, sort=True
+                )
+            }
+            for group_key in sorted(previous_groups.keys() & current_groups.keys()):
+                leg, cohort = group_key
+                left = previous_groups[group_key]
+                right = current_groups[group_key]
+                common = set(left.index).intersection(right.index)
+                if len(common) < config.min_common_tickers:
+                    continue
+                common_tickers = sorted(common)
+                for factor in factors:
+                    if factor not in left.columns or factor not in right.columns:
+                        continue
+                    correlation = _rank_correlation(
+                        left.loc[common_tickers, factor],
+                        right.loc[common_tickers, factor],
+                        config.min_common_tickers,
+                    )
+                    rows.append(
+                        FactorStabilityRow(
+                            leg=leg,
+                            cohort=cohort,
+                            factor=factor,
+                            from_date=previous_date,
+                            to_date=snapshot_date,
+                            common_ticker_count=len(common),
+                            rank_correlation=correlation,
+                        )
+                    )
+        previous = (snapshot_date, frame)
+    return rows
+
+
+def _closing_price_on_or_after(
+    conn: duckdb.DuckDBPyConnection,
+    ticker: str,
+    start: date,
+    end: date,
+) -> float | None:
+    row = conn.execute(
+        """
+        SELECT close
+        FROM daily_prices
+        WHERE ticker = ?
+          AND date >= ?
+          AND date <= ?
+          AND close IS NOT NULL
+          AND close > 0
+        ORDER BY date
+        LIMIT 1
+        """,
+        [ticker, start, end],
+    ).fetchone()
+    return float(row[0]) if row is not None else None
+
+
+def compute_forward_performance(
+    conn: duckdb.DuckDBPyConnection,
+    end: date,
+    config: ReplayConfig,
+    factors: tuple[str, ...] = ("arf", "e_score", "v_score"),
+) -> list[ForwardPerformanceRow]:
+    """Compute rank IC and realized returns at each horizon.
+
+    Uses the first close on/after a snapshot date and the first close on/after
+    the target date, preventing future information in point-in-time scoring.
+    """
+
+    rows: list[ForwardPerformanceRow] = []
+    for snapshot_date in point_in_time_snapshot_dates(conn, end):
+        frame = point_in_time_snapshot(conn, snapshot_date)
+        if frame.empty:
+            continue
+        frame = _comparable_cohorts(frame, config)
+
+        for horizon in config.horizons_days:
+            target = snapshot_date + timedelta(days=horizon)
+            if target > end:
+                continue
+            realized: dict[str, float] = {}
+            for ticker in frame["ticker"].dropna().astype(str):
+                start = _closing_price_on_or_after(conn, ticker, snapshot_date, end)
+                finish = _closing_price_on_or_after(conn, ticker, target, end)
+                if start is not None and finish is not None:
+                    realized[ticker] = (finish / start) - 1.0
+
+            if len(realized) < config.min_common_tickers:
+                continue
+            market = pd.DataFrame(
+                {"realized_return": realized}
+            ).rename_axis("ticker")
+            for (leg, cohort), group in frame.groupby(
+                ["leg", "cohort"], dropna=False, sort=True
+            ):
+                factor_data = group.set_index("ticker")
+                for factor in factors:
+                    if factor not in factor_data.columns:
+                        continue
+                    merged = factor_data[[factor]].join(market, how="inner").dropna()
+                    if (
+                        len(merged) < config.min_common_tickers
+                        or merged[factor].nunique() < 2
+                        or merged["realized_return"].nunique() < 2
+                    ):
+                        ic = None
+                    else:
+                        ic_value = merged[factor].corr(
+                            merged["realized_return"],
+                            method="spearman",
+                        )
+                        ic = float(ic_value) if pd.notna(ic_value) else None
+                    rows.append(
+                        ForwardPerformanceRow(
+                            leg=str(leg),
+                            cohort=str(cohort),
+                            horizon_days=horizon,
+                            snapshot_date=snapshot_date,
+                            factor=factor,
+                            sample_count=len(merged),
+                            information_coefficient=ic,
+                            mean_realized_return=(
+                                float(merged["realized_return"].mean())
+                                if not merged.empty
+                                else None
+                            ),
+                        )
+                    )
+    return rows
+
+
+def run_replay_audit(
+    conn: duckdb.DuckDBPyConnection,
+    as_of: date | None = None,
+    config: ReplayConfig | None = None,
+) -> ReplayAudit:
+    """Run a point-in-time replay audit with no lookahead."""
+
+    replay_config = config or ReplayConfig()
+    end = resolve_replay_end(conn, as_of)
+    dates = point_in_time_snapshot_dates(conn, end)
+    revision_counts = conn.execute(
+        """
+        SELECT COUNT(DISTINCT (as_of_date, revision)), COUNT(*)
+        FROM snapshot_revisions
+        WHERE as_of_date <= ?
+          AND (fetched_at IS NULL OR CAST(fetched_at AS DATE) <= ?)
+        """,
+        [end, end],
+    ).fetchone()
+    return ReplayAudit(
+        as_of_date=end,
+        first_snapshot_date=dates[0] if dates else None,
+        latest_snapshot_date=dates[-1] if dates else None,
+        snapshot_count=len(dates),
+        revision_runs_checked=int(revision_counts[0]),
+        snapshot_rows_checked=int(revision_counts[1]),
+        stability=compute_factor_stability(conn, end, replay_config),
+        forward_performance=compute_forward_performance(conn, end, replay_config),
+    )
+
+
+def write_replay_audit(
+    audit: ReplayAudit,
+    output_dir: Path,
+) -> dict[Literal["json", "stability", "forward"], str]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"replay_audit_{audit.as_of_date.isoformat()}"
+
+    json_path = output_dir / f"{stem}.json"
+    json_path.write_text(
+        json.dumps(audit.model_dump(mode="json"), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+    stability = pd.DataFrame(
+        [row.model_dump(mode="python") for row in audit.stability],
+        columns=FactorStabilityRow.model_fields,
+    )
+    stability_path = output_dir / f"{stem}_stability.csv"
+    stability.to_csv(stability_path, index=False)
+
+    forward = pd.DataFrame(
+        [row.model_dump(mode="python") for row in audit.forward_performance],
+        columns=ForwardPerformanceRow.model_fields,
+    )
+    forward_path = output_dir / f"{stem}_forward.csv"
+    forward.to_csv(forward_path, index=False)
+
+    return {
+        "json": str(json_path),
+        "stability": str(stability_path),
+        "forward": str(forward_path),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Audit ARF factor stability and forward performance"
+    )
+    parser.add_argument("--as-of", type=date.fromisoformat)
+    parser.add_argument("--db", type=Path, default=Path("data/arf.db"))
+    parser.add_argument("--output", type=Path, default=Path("reports/replay"))
+    parser.add_argument("--horizons", nargs="+", type=int, default=[30, 90, 365])
+    parser.add_argument("--min-common", type=int, default=10)
+    args = parser.parse_args()
+
+    conn = init_db(args.db)
+    try:
+        audit = run_replay_audit(
+            conn,
+            args.as_of,
+            ReplayConfig(
+                horizons_days=tuple(args.horizons),
+                min_common_tickers=args.min_common,
+            ),
+        )
+        paths = write_replay_audit(audit, args.output)
+    finally:
+        conn.close()
+
+    for kind, path in paths.items():
+        print(f"{kind}: {path}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,22 @@
+id: risk_governance_gatekeeper
+name: Deterministic Risk Governance Gatekeeper
+category: governance
+purpose: Apply mechanical G1-G4 and solvency checks before investment action.
+version: "1.0"
+inputs:
+  - snapshot row
+  - forecast metrics
+  - active kill conditions
+outputs:
+  - gate verdict
+  - proposal action
+  - triggered kill-condition evidence
+workflow:
+  - Validate finite positive price and market cap.
+  - Apply WACC and valuation-stretch hurdles.
+  - Block initiation for Froth or S-Flag states.
+  - Compare supplier and customer implied growth consistency.
+  - Return machine-readable rationale and never delegate gates to LLM discretion.
+guardrails:
+  - No discretionary override of deterministic gates.
+  - No Pydantic extra fields.

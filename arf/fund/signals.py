@@ -398,6 +398,8 @@ class ARFForecastModel(QuantModel):
         if "model_version" in matches.columns:
             matches = matches.assign(_version_key=matches["model_version"].map(_version_sort_key))
             sort_cols.append("_version_key")
+        if "revision" in matches.columns:
+            sort_cols.append("revision")
         matches = matches.sort_values(sort_cols, ascending=False, na_position="last")
         row = matches.iloc[0]
         forecast_date = row["as_of_date"].strftime("%Y-%m-%d")
@@ -502,8 +504,10 @@ class ARFForecastModel(QuantModel):
         try:
             con = duckdb.connect(str(path), read_only=True)
             try:
-                query = "SELECT * FROM forecasts"
-                return con.execute(query).df()
+                try:
+                    return con.execute("SELECT * FROM forecast_revisions").df()
+                except duckdb.CatalogException:
+                    return con.execute("SELECT * FROM forecasts").df()
             finally:
                 con.close()
         except Exception as exc:
