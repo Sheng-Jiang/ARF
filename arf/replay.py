@@ -331,8 +331,10 @@ def compute_forward_performance(
 ) -> list[ForwardPerformanceRow]:
     """Compute rank IC and realized returns at each horizon.
 
-    Uses the first close on/after a snapshot date and the first close on/after
-    the target date, preventing future information in point-in-time scoring.
+    Uses the last close on/before the snapshot date as the start price and the
+    first close on/after the target date as the realized price, preventing
+    future information in point-in-time scoring. Tickers without a close on or
+    before the snapshot date are excluded.
     """
 
     rows: list[ForwardPerformanceRow] = []
