@@ -8,6 +8,7 @@ from arf.replay import (
     ReplayConfig,
     compute_forward_performance,
     point_in_time_snapshot,
+    resolve_replay_end,
     run_replay_audit,
 )
 
@@ -346,3 +347,36 @@ def test_replay_keeps_newcomers_separate_from_core_when_included(conn):
     assert group_keys == set(groups)
     forward_group_keys = {(row.leg, row.cohort) for row in audit.forward_performance}
     assert forward_group_keys == set(groups)
+
+
+def test_replay_snapshot_visibility_uses_evaluation_cutoff_not_snapshot_date(conn):
+    snapshot_date = date(2026, 1, 1)
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([_snapshot("NVDA", snapshot_date, 40.0)]),
+        snapshot_date,
+    )
+    conn.execute(
+        "UPDATE snapshot_revisions SET fetched_at = TIMESTAMP '2026-01-02 08:00:00'"
+    )
+
+    audit = run_replay_audit(
+        conn,
+        date(2026, 3, 31),
+        ReplayConfig(horizons_days=(30,), min_common_tickers=2),
+    )
+
+    assert audit.as_of_date == date(2026, 3, 31)
+    assert audit.first_snapshot_date == snapshot_date
+    assert audit.latest_snapshot_date == snapshot_date
+
+
+def test_replay_rejects_cutoff_before_earliest_snapshot(conn):
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([_snapshot("NVDA", date(2026, 1, 1), 40.0)]),
+        date(2026, 1, 1),
+    )
+
+    with pytest.raises(ValueError, match="earliest snapshot date is 2026-01-01"):
+        resolve_replay_end(conn, date(2025, 12, 1))

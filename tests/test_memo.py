@@ -10,6 +10,8 @@ from arf.db import init_db, upsert_snapshot
 from arf.memo import (
     SkillTemplate,
     WetLabScorecard,
+    build_theme_cohort_table,
+    build_three_pole_table,
     export_memo_data_pack,
     load_skill_templates,
 )
@@ -153,3 +155,47 @@ def test_export_rejects_missing_as_of(conn, tmp_path):
             UNIVERSE_PATH,
             SKILLS_PATH,
         )
+
+
+def test_three_pole_merges_legacy_null_and_explicit_core_cohorts(conn):
+    rows = [
+        _snapshot("NVDA", "US"),
+        _snapshot("AMD", "US"),
+    ]
+    rows[0]["cohort"] = None
+    rows[1]["cohort"] = "core"
+    upsert_snapshot(conn, pd.DataFrame(rows), date(2026, 12, 24))
+
+    table = build_three_pole_table(conn, date(2026, 12, 24))
+    us_core = table[(table["leg"] == "US") & (table["cohort"] == "core")]
+
+    assert len(us_core) == 1
+    assert int(us_core.iloc[0]["company_count"]) == 2
+
+
+def test_theme_table_explodes_multi_theme_companies(conn, tmp_path):
+    universe_path = tmp_path / "universe.yaml"
+    universe_path.write_text(
+        yaml.safe_dump([
+            {
+                "ticker": "TEST",
+                "name": "Test",
+                "leg": "US",
+                "themes": ["ai_biopharma", "private_watch"],
+            }
+        ]),
+        encoding="utf-8",
+    )
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([_snapshot("TEST", "US")]),
+        date(2026, 12, 24),
+    )
+
+    table = build_theme_cohort_table(
+        conn,
+        date(2026, 12, 24),
+        universe_path,
+    )
+
+    assert set(table["theme"]) == {"ai_biopharma", "private_watch"}

@@ -67,22 +67,32 @@ def resolve_replay_end(
     conn: duckdb.DuckDBPyConnection,
     as_of: date | None = None,
 ) -> date:
-    row = conn.execute(
-        """
-        SELECT MAX(as_of_date)
-        FROM snapshots
-        WHERE as_of_date <= COALESCE(?, (SELECT MAX(as_of_date) FROM snapshots))
-        """,
-        [as_of],
+    if as_of is not None:
+        end = as_of
+    else:
+        price_row = conn.execute(
+            "SELECT MAX(date) FROM daily_prices"
+        ).fetchone()
+        end = price_row[0] if price_row is not None and price_row[0] is not None else date.today()
+
+    snapshot_row = conn.execute(
+        "SELECT COUNT(*), MIN(as_of_date), MAX(as_of_date) FROM snapshots"
     ).fetchone()
-    if row is None or row[0] is None:
+    if snapshot_row is None or snapshot_row[0] == 0:
         raise ValueError("Snapshots table is empty")
-    return row[0]
+    earliest = snapshot_row[1]
+    if end < earliest:
+        raise ValueError(
+            f"No snapshots are available at or before requested cutoff {end.isoformat()}; "
+            f"earliest snapshot date is {earliest.isoformat()}"
+        )
+    return end
 
 
 def point_in_time_snapshot(
     conn: duckdb.DuckDBPyConnection,
     as_of: date,
+    visibility_as_of: date | None = None,
 ) -> pd.DataFrame:
     """Return the latest complete snapshot visible by the replay cutoff.
 
@@ -90,6 +100,23 @@ def point_in_time_snapshot(
     without a fetched timestamp are legacy rows and remain visible.
     """
 
+    cutoff = visibility_as_of if visibility_as_of is not None else as_of
+    target = as_of
+    if visibility_as_of is None:
+        target_row = conn.execute(
+            """
+            SELECT MAX(as_of_date)
+            FROM snapshot_revisions
+            WHERE as_of_date <= ?
+              AND (fetched_at IS NULL OR CAST(fetched_at AS DATE) <= ?)
+            """,
+            [cutoff, cutoff],
+        ).fetchone()
+        if target_row is None or target_row[0] is None:
+            return conn.execute(
+                "SELECT * FROM snapshot_revisions WHERE FALSE"
+            ).fetchdf()
+        target = target_row[0]
     return conn.execute(
         """
         WITH visible AS (
@@ -111,9 +138,9 @@ def point_in_time_snapshot(
         )
         SELECT *
         FROM whole_runs
-        WHERE as_of_date = (SELECT MAX(as_of_date) FROM whole_runs)
+        WHERE as_of_date = ?
         """,
-        [as_of, as_of],
+        [cutoff, cutoff, target],
     ).fetchdf()
 
 
@@ -203,7 +230,7 @@ def compute_factor_stability(
     rows: list[FactorStabilityRow] = []
     previous: tuple[date, pd.DataFrame] | None = None
     for snapshot_date in point_in_time_snapshot_dates(conn, end):
-        frame = point_in_time_snapshot(conn, snapshot_date)
+        frame = point_in_time_snapshot(conn, snapshot_date, end)
         if frame.empty:
             continue
         frame = _comparable_cohorts(frame, config)
@@ -275,6 +302,27 @@ def _closing_price_on_or_after(
     return float(row[0]) if row is not None else None
 
 
+def _closing_price_on_or_before(
+    conn: duckdb.DuckDBPyConnection,
+    ticker: str,
+    cutoff: date,
+) -> float | None:
+    row = conn.execute(
+        """
+        SELECT close
+        FROM daily_prices
+        WHERE ticker = ?
+          AND date <= ?
+          AND close IS NOT NULL
+          AND close > 0
+        ORDER BY date DESC
+        LIMIT 1
+        """,
+        [ticker, cutoff],
+    ).fetchone()
+    return float(row[0]) if row is not None else None
+
+
 def compute_forward_performance(
     conn: duckdb.DuckDBPyConnection,
     end: date,
@@ -289,7 +337,7 @@ def compute_forward_performance(
 
     rows: list[ForwardPerformanceRow] = []
     for snapshot_date in point_in_time_snapshot_dates(conn, end):
-        frame = point_in_time_snapshot(conn, snapshot_date)
+        frame = point_in_time_snapshot(conn, snapshot_date, end)
         if frame.empty:
             continue
         frame = _comparable_cohorts(frame, config)
@@ -300,7 +348,7 @@ def compute_forward_performance(
                 continue
             realized: dict[str, float] = {}
             for ticker in frame["ticker"].dropna().astype(str):
-                start = _closing_price_on_or_after(conn, ticker, snapshot_date, end)
+                start = _closing_price_on_or_before(conn, ticker, snapshot_date)
                 finish = _closing_price_on_or_after(conn, ticker, target, end)
                 if start is not None and finish is not None:
                     realized[ticker] = (finish / start) - 1.0
@@ -318,9 +366,10 @@ def compute_forward_performance(
                     if factor not in factor_data.columns:
                         continue
                     merged = factor_data[[factor]].join(market, how="inner").dropna()
+                    if len(merged) < config.min_common_tickers:
+                        continue
                     if (
-                        len(merged) < config.min_common_tickers
-                        or merged[factor].nunique() < 2
+                        merged[factor].nunique() < 2
                         or merged["realized_return"].nunique() < 2
                     ):
                         ic = None

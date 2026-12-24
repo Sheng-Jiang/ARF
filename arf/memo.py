@@ -153,7 +153,7 @@ def build_three_pole_table(
         """
         SELECT
             leg,
-            cohort,
+            COALESCE(cohort, 'core') AS cohort,
             COUNT(*) AS company_count,
             MEDIAN(arf) AS median_arf,
             MEDIAN(v_score) AS median_v_score,
@@ -163,7 +163,7 @@ def build_three_pole_table(
         FROM snapshots
         WHERE as_of_date = ?
           AND leg IN ('US', 'China', 'Europe-ref')
-        GROUP BY leg, cohort
+        GROUP BY leg, COALESCE(cohort, 'core')
         ORDER BY leg, cohort
         """,
         [as_of],
@@ -203,7 +203,7 @@ def build_theme_cohort_table(
 ) -> pd.DataFrame:
     universe = load_universe(universe_path)
     theme_by_ticker = {
-        entry.ticker: ",".join(sorted(entry.themes))
+        entry.ticker: sorted(entry.themes)
         for entry in universe
         if entry.themes
     }
@@ -215,9 +215,12 @@ def build_theme_cohort_table(
         return pd.DataFrame(
             columns=["theme", "leg", "company_count", "median_arf", "s_flag_count"]
         )
-    snapshots["theme"] = snapshots["ticker"].map(theme_by_ticker).fillna("")
+    exploded = snapshots.assign(
+        theme=snapshots["ticker"].map(theme_by_ticker)
+    ).explode("theme")
+    exploded = exploded[exploded["theme"].notna() & (exploded["theme"] != "")]
     rows = []
-    for (theme, leg), group in snapshots[snapshots["theme"] != ""].groupby(
+    for (theme, leg), group in exploded.groupby(
         ["theme", "leg"], sort=True
     ):
         rows.append(

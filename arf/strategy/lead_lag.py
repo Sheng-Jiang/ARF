@@ -12,7 +12,7 @@ from typing import Any, Self
 import duckdb
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from arf.db import init_db
 
@@ -27,6 +27,11 @@ class CustomerCapExEvent(BaseModel):
     capex_change_pct: float = Field(allow_inf_nan=False)
     source: str = Field(min_length=1)
     notes: str = ""
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def normalize_notes(cls, value: object) -> str:
+        return value if isinstance(value, str) else ""
 
     def normalized_ticker(self) -> str:
         return self.customer_ticker.strip().upper()
@@ -357,7 +362,8 @@ def write_study(study: LeadLagStudy, output_dir: Path) -> dict[str, str]:
         encoding="utf-8",
     )
     pd.DataFrame(
-        [observation.model_dump(mode="python") for observation in study.observations]
+        [observation.model_dump(mode="python") for observation in study.observations],
+        columns=list(LeadLagObservation.model_fields),
     ).to_csv(csv_path, index=False)
     return {"json": str(json_path), "observations": str(csv_path)}
 

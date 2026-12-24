@@ -8,6 +8,7 @@ from arf.strategy.lead_lag import (
     CustomerCapExEvent,
     LeadLagConfig,
     compute_lead_lag_study,
+    write_study,
 )
 
 
@@ -185,3 +186,25 @@ def test_customer_event_and_lag_window_are_strictly_validated():
         )
     with pytest.raises(ValidationError, match="max_lag_days"):
         LeadLagConfig(min_lag_days=60, max_lag_days=30)
+
+
+def test_lead_lag_blank_notes_and_empty_csv_are_safe(tmp_path):
+    event_frame = pd.DataFrame([{
+        "customer_ticker": "MSFT",
+        "event_date": "2026-01-01",
+        "capex_change_pct": 0.15,
+        "source": "filing-msft",
+        "notes": pd.NA,
+    }])
+
+    study = compute_lead_lag_study(
+        event_frame,
+        pd.DataFrame(columns=["supplier_ticker", "customer_ticker", "revenue_share_pct"]),
+        pd.DataFrame(columns=["ticker", "as_of_date", "institution", "eps_forecast"]),
+        date(2026, 3, 1),
+    )
+    paths = write_study(study, tmp_path)
+
+    observations = pd.read_csv(paths["observations"])
+    assert observations.empty
+    assert "customer_ticker" in observations.columns
