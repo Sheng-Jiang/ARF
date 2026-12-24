@@ -293,6 +293,13 @@ with tab_theses:
                 "froth_short": tr("🔴 泡沫预警 / 避险", "🔴 Froth Warning / Risk-Off"),
                 "neutral_watch": tr("🟡 观望追踪", "🟡 Watch & Track"),
             }.get(t_type, t_type)
+            gate_verdict = str(row.get("gate_verdict") or "")
+            if gate_verdict == "PASSED":
+                tag_color = f"✅ {tag_color}"
+            elif gate_verdict.startswith("BLOCKED_"):
+                tag_color = f"⛔ {tag_color}"
+            else:
+                tag_color = f"⚪ {tag_color}"
 
             with st.expander(f"{tag_color} | **{row['ticker']}** — {row['title']} ({tr('信心分', 'Confidence')}: {row.get('confidence_score', 50):.1f})", expanded=False):
                 st.markdown(tr(

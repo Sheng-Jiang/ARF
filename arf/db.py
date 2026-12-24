@@ -1501,16 +1501,27 @@ def upsert_idr(
             conn,
             ticker=str(ticker),
             stage=desired_stage,
-            name="" if pick("name") is None else str(pick("name")),
-            leg="" if pick("leg") is None else str(pick("leg")),
-            layer="" if pick("layer") is None else str(pick("layer")),
+            name=(
+                _UNSET if not str(pick("name") or "").strip()
+                else str(pick("name"))
+            ),
+            leg=(
+                _UNSET if not str(pick("leg") or "").strip()
+                else str(pick("leg"))
+            ),
+            layer=(
+                _UNSET if not str(pick("layer") or "").strip()
+                else str(pick("layer"))
+            ),
             latest_idr_id=idr_id,
             valuation_entry_zone=(
-                "" if pick("valuation_entry_zone") is None
+                _UNSET if "valuation_entry_zone" not in provided
+                else "" if pick("valuation_entry_zone") is None
                 else str(pick("valuation_entry_zone"))
             ),
             invalidation_criteria=(
-                "" if pick("invalidation_criteria") is None
+                _UNSET if "invalidation_criteria" not in provided
+                else "" if pick("invalidation_criteria") is None
                 else str(pick("invalidation_criteria"))
             ),
             updated_at=ts,
@@ -1545,13 +1556,13 @@ def update_opportunity_stage(
     conn: duckdb.DuckDBPyConnection,
     ticker: str,
     stage: str,
-    name: str = "",
-    leg: str = "",
-    layer: str = "",
-    latest_idr_id: str | None = None,
-    valuation_entry_zone: str = "",
-    invalidation_criteria: str = "",
-    notes: str = "",
+    name: str | object = _UNSET,
+    leg: str | object = _UNSET,
+    layer: str | object = _UNSET,
+    latest_idr_id: str | None | object = _UNSET,
+    valuation_entry_zone: str | object = _UNSET,
+    invalidation_criteria: str | object = _UNSET,
+    notes: str | object = _UNSET,
     updated_at: datetime | None = None,
 ) -> None:
     """Update or insert the current lifecycle stage for an Opportunity Alpha."""
@@ -1565,13 +1576,13 @@ def update_opportunity_stage(
 
     if existing:
         ex_name, ex_leg, ex_layer, ex_idr, ex_zone, ex_inval, ex_notes = existing
-        final_name = name or ex_name or ticker
-        final_leg = leg or ex_leg or "US"
-        final_layer = layer or ex_layer or "L3"
-        final_idr = latest_idr_id or ex_idr
-        final_zone = valuation_entry_zone or ex_zone or ""
-        final_inval = invalidation_criteria or ex_inval or ""
-        final_notes = notes or ex_notes or ""
+        final_name = ex_name or ticker if name is _UNSET else str(name or "")
+        final_leg = ex_leg or "US" if leg is _UNSET else str(leg or "")
+        final_layer = ex_layer or "L3" if layer is _UNSET else str(layer or "")
+        final_idr = ex_idr if latest_idr_id is _UNSET else latest_idr_id
+        final_zone = ex_zone or "" if valuation_entry_zone is _UNSET else str(valuation_entry_zone or "")
+        final_inval = ex_inval or "" if invalidation_criteria is _UNSET else str(invalidation_criteria or "")
+        final_notes = ex_notes or "" if notes is _UNSET else str(notes or "")
 
         conn.execute(
             """
@@ -1611,14 +1622,14 @@ def update_opportunity_stage(
             """,
             [
                 ticker,
-                name or ticker,
-                leg or "US",
-                layer or "L3",
+                ticker if name is _UNSET else str(name or ticker),
+                "US" if leg is _UNSET else str(leg or "US"),
+                "L3" if layer is _UNSET else str(layer or "L3"),
                 stage,
-                latest_idr_id,
-                valuation_entry_zone,
-                invalidation_criteria,
-                notes,
+                None if latest_idr_id is _UNSET else latest_idr_id,
+                "" if valuation_entry_zone is _UNSET else str(valuation_entry_zone or ""),
+                "" if invalidation_criteria is _UNSET else str(invalidation_criteria or ""),
+                "" if notes is _UNSET else str(notes or ""),
                 ts,
             ],
         )

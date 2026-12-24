@@ -22,6 +22,8 @@ from arf.agent.schemas import (
     WatchdogAlert,
 )
 from arf.agent.thesis import (
+    _has_quantitative_invalidation,
+    _text_arguments,
     compile_investment_decision_record,
     generate_opportunity_card,
 )
@@ -139,6 +141,19 @@ def test_scan_valuation_anomalies(agent_test_db):
     breakouts = anomalies["technical_breakouts"]
     assert len(breakouts) == 1
     assert breakouts[0]["ticker"] == "NVDA"
+
+
+def test_thesis_text_and_invalidation_normalization():
+    text, parts = _text_arguments([" Demand stays strong. ", "", "Margin support."], "fallback")
+    assert text == "Demand stays strong.\n\nMargin support."
+    assert parts == ["Demand stays strong.", "Margin support."]
+    assert _text_arguments(None, "No bull case provided.") == (
+        "No bull case provided.",
+        ["No bull case provided."],
+    )
+    assert _has_quantitative_invalidation("Gross margin compresses below 70%")
+    assert not _has_quantitative_invalidation("no invalidation set")
+    assert not _has_quantitative_invalidation("Risks exist")
 
 
 def test_generate_opportunity_card_mock(agent_test_db):

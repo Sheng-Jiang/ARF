@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import uuid
 from datetime import date
 from pathlib import Path
@@ -24,6 +25,26 @@ from arf.db import init_db, upsert_idr, upsert_thesis
 log = logging.getLogger(__name__)
 
 THESIS_MODEL = os.getenv("GEMINI_FLASH_MODEL", "gemini-3.8-flash")
+
+
+def _text_arguments(value: object, fallback: str) -> tuple[str, list[str]]:
+    """Normalize model debate fields into card text and IDR argument lists."""
+    if isinstance(value, list):
+        parts = [str(item).strip() for item in value if str(item).strip()]
+    elif isinstance(value, str):
+        parts = [part.strip() for part in value.split("\n\n") if part.strip()]
+    else:
+        parts = []
+    if not parts:
+        return fallback, [fallback]
+    return "\n\n".join(parts), parts
+
+
+def _has_quantitative_invalidation(value: object) -> bool:
+    text = str(value or "").strip()
+    if len(text) < 20:
+        return False
+    return bool(re.search(r"\d|%|\bbps\b|[<>]=?|below|above|drops?|cuts?|compresses?", text, re.I))
 
 
 _THESIS_SYSTEM_PROMPT = """You are a senior buy-side tech investment analyst specializing in the global AI hardware and software value chain (Jensen Huang's 5-layer cake).
@@ -222,9 +243,13 @@ def compile_investment_decision_record(
     roe_val = quant_profile.get("roe")
     hurdle_met = bool(roe_val is not None and roe_val >= cost_of_equity)
     thesis_type = parsed.get("thesis_type", "neutral_watch")
+    if thesis_type not in {"long_opportunity", "garp_value", "froth_short", "neutral_watch"}:
+        thesis_type = "neutral_watch"
     invalidation_criteria = parsed.get("invalidation_criteria", "")
+    if not isinstance(invalidation_criteria, str):
+        invalidation_criteria = str(invalidation_criteria or "")
 
-    if is_froth and thesis_type == "long_opportunity":
+    if is_froth and thesis_type in ("long_opportunity", "garp_value"):
         gate_verdict = GateVerdict.BLOCKED_FROTH
         gate_details = "G3 Gate: Target is froth-flagged (ARF in D1, ROE < WACC, P/S > 25). Long recommendation prohibited."
         recommended_action = DecisionAction.AVOID_FROTH
@@ -236,12 +261,12 @@ def compile_investment_decision_record(
             "Long recommendation prohibited."
         )
         recommended_action = DecisionAction.MONITOR
-    elif thesis_type == "garp_value" and not hurdle_met:
+    elif thesis_type in ("long_opportunity", "garp_value") and not hurdle_met:
         gate_verdict = GateVerdict.BLOCKED_HURDLE
         roe_str = f"{roe_val:.1%}" if roe_val is not None else "N/A"
         gate_details = f"G3 Gate: ROE ({roe_str}) fails required hurdle rate ({cost_of_equity:.1%})."
         recommended_action = DecisionAction.MONITOR
-    elif not invalidation_criteria or len(str(invalidation_criteria).strip()) < 15:
+    elif not _has_quantitative_invalidation(invalidation_criteria):
         gate_verdict = GateVerdict.BLOCKED_INSUFFICIENT_CRITERIA
         gate_details = "G3 Gate: Lacks explicit, quantitative invalidation criteria."
         recommended_action = DecisionAction.MONITOR
@@ -254,10 +279,12 @@ def compile_investment_decision_record(
             recommended_action = DecisionAction.MONITOR
 
     # Compile the 5-step Investment Decision Record (IDR)
-    bull_case_raw = parsed.get("bull_case", "")
-    bear_case_raw = parsed.get("bear_case", "")
-    bull_args = [b.strip() for b in bull_case_raw.split("\n\n") if b.strip()] or [bull_case_raw]
-    bear_args = [b.strip() for b in bear_case_raw.split("\n\n") if b.strip()] or [bear_case_raw]
+    bull_case_raw, bull_args = _text_arguments(
+        parsed.get("bull_case"), "No bull case provided."
+    )
+    bear_case_raw, bear_args = _text_arguments(
+        parsed.get("bear_case"), "No bear case provided."
+    )
 
     idr = InvestmentDecisionRecord(
         idr_id=idr_id,
