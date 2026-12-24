@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from math import isfinite
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from arf.fund.models import Signal
 from arf.fund.signals import InvestmentApproach, get_investment_approach
@@ -21,6 +21,7 @@ WEIGHT_TOLERANCE = 1e-9
 
 class BlendResult(BaseModel):
     """Raw opinions, permitted sizing scores, and strategy target weights."""
+    model_config = ConfigDict(extra="forbid")
 
     convictions: dict[str, float]
     weights: dict[str, float]

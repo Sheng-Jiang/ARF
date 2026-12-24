@@ -25,6 +25,7 @@ from pathlib import Path
 import yaml
 
 POOL_ID = "2026Q3"
+OFF_BALANCE_SHEET_STRESS_TICKERS = {"CRWV", "NBIS"}
 
 # ── Existing entries by role ─────────────────────────────────────────────────
 
@@ -285,13 +286,14 @@ HEADER = """# ARF Seed Universe — quarterly 50/50 pool
 #   pool: active quarter id (e.g. "2026Q3") or null (watchlist / observation)
 #   listed_at: first public listing date (rotation's "new listing" signal)
 #   themes: list of thematic tags (ai_biopharma | eu_chokepoint | agentic_cyber | private_watch)
+#   off_balance_sheet_stress: manual S-Flag input for material SPV/RVG guarantees
 #   notes: free-text context
 """
 
 
 def _base_entry(ticker: str, data: tuple, themes: list[str] | None = None) -> dict:
     name, leg, layer, pure_play, exchange, listed_at, notes = data
-    return {
+    entry = {
         "ticker": ticker,
         "name": name,
         "leg": leg,
@@ -305,6 +307,9 @@ def _base_entry(ticker: str, data: tuple, themes: list[str] | None = None) -> di
         "themes": list(themes or []),
         "notes": notes,
     }
+    if ticker in OFF_BALANCE_SHEET_STRESS_TICKERS:
+        entry["off_balance_sheet_stress"] = True
+    return entry
 
 
 def _merge_themes(existing: list[str] | None, extra: list[str]) -> list[str]:
@@ -346,6 +351,10 @@ def build_universe(pool_id: str, path: Path = Path("config/universe.yaml")) -> l
         seen.add(ticker)
         e = dict(item)
         e["listed_at"] = e.get("listed_at")
+        if ticker in OFF_BALANCE_SHEET_STRESS_TICKERS:
+            e["off_balance_sheet_stress"] = True
+        else:
+            e.pop("off_balance_sheet_stress", None)
 
         if ticker in POOL_TICKERS:
             e["cohort"] = _role_for(ticker)

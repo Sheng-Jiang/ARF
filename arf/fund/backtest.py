@@ -7,7 +7,7 @@ from datetime import date as _date
 from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from arf.fund.broker import SimBroker
 from arf.fund.clock import (
@@ -35,6 +35,7 @@ BACKTEST_FLOOR_SECONDS = 60  # the finest bar history has: sub-minute mandates r
 
 class ReplaySchedule(BaseModel):
     """Observed sessions and the assessment dates required for replay and warming."""
+    model_config = ConfigDict(extra="forbid")
 
     closes: dict[str, float]
     execution_dates: dict[str, str | None]
@@ -70,6 +71,8 @@ def build_schedule(
 
 
 class DailyValuation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     as_of: str
     nav: float
     benchmark_nav: float
@@ -77,6 +80,7 @@ class DailyValuation(BaseModel):
 
 class FundBacktestMetrics(BaseModel):
     """The numbers that say whether the fund worked, and against what."""
+    model_config = ConfigDict(extra="forbid")
 
     total_return_pct: float
     annualized_return_pct: float
@@ -90,6 +94,7 @@ class FundBacktestMetrics(BaseModel):
 
 class FundBacktestResult(BaseModel):
     """A full backtest, serialized."""
+    model_config = ConfigDict(extra="forbid")
 
     schema_version: Literal[2] = 2
     fund: str

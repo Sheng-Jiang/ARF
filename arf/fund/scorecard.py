@@ -9,7 +9,7 @@ from __future__ import annotations
 from math import sqrt
 
 import numpy as np
-from pydantic import BaseModel, computed_field
+from pydantic import BaseModel, ConfigDict, computed_field
 
 from arf.fund.pipeline import SessionRecord
 
@@ -19,6 +19,7 @@ _MIN_VIEWS_PER_DATE = 3
 
 class AnalystScore(BaseModel):
     """How one alpha model's views held up over the fund's own horizon."""
+    model_config = ConfigDict(extra="forbid")
 
     name: str
     n_views: int
@@ -34,6 +35,7 @@ class AnalystScore(BaseModel):
 
 class StrategyScore(BaseModel):
     """What one strategy's sleeve earned, period by period, between executions."""
+    model_config = ConfigDict(extra="forbid")
 
     name: str
     n_periods: int
@@ -45,6 +47,8 @@ class StrategyScore(BaseModel):
 
 
 class Scorecard(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     fund: str
     first_session: str
     last_session: str

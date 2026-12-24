@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,11 @@ from arf.config import (
     get_pool_entries,
     get_theme,
     load_universe,
+)
+from scripts.build_pool_universe import (
+    OFF_BALANCE_SHEET_STRESS_TICKERS,
+    _base_entry,
+    build_universe,
 )
 
 UNIVERSE_PATH = Path(__file__).parent.parent / "config" / "universe.yaml"
@@ -181,6 +187,47 @@ def test_policy_premium_flag_on_cambricon_and_smic(universe):
     tickers = {e.ticker: e for e in universe}
     assert tickers["688256.SH"].policy_premium is True
     assert tickers["688981.SH"].policy_premium is True
+
+
+def test_manual_off_balance_sheet_stress_is_curated(universe):
+    tickers = {e.ticker: e for e in universe}
+    assert tickers["CRWV"].off_balance_sheet_stress is True
+    assert tickers["NBIS"].off_balance_sheet_stress is True
+    assert tickers["NVDA"].off_balance_sheet_stress is False
+
+
+def test_universe_builder_preserves_manual_stress(tmp_path: Path):
+    copied = tmp_path / "universe.yaml"
+    shutil.copyfile(UNIVERSE_PATH, copied)
+
+    entries = build_universe(ACTIVE_POOL, copied)
+    by_ticker = {str(entry["ticker"]): entry for entry in entries}
+
+    assert by_ticker["CRWV"]["off_balance_sheet_stress"] is True
+    assert by_ticker["NBIS"]["off_balance_sheet_stress"] is True
+    assert "off_balance_sheet_stress" not in by_ticker["NVDA"]
+
+
+def test_universe_builder_emits_stress_field_for_new_entries():
+    base_data = (
+        "Nebius",
+        "US",
+        "L4",
+        80,
+        "NASDAQ",
+        "2024-10-21",
+        "AI cloud infrastructure",
+    )
+
+    nbis = _base_entry("NBIS", base_data)
+    nvda = _base_entry(
+        "NVDA",
+        ("NVIDIA", "US", "L2", 90, "NASDAQ", "1999-01-22", "GPU"),
+    )
+
+    assert nbis["off_balance_sheet_stress"] is True
+    assert "off_balance_sheet_stress" not in nvda
+    assert {"CRWV", "NBIS"} == OFF_BALANCE_SHEET_STRESS_TICKERS
 
 
 def test_preipo_entries_have_no_required_numeric_arf(universe):

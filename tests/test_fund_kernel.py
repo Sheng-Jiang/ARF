@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from pydantic import ValidationError
 
 from arf.cio import build_cockpit, default_mandate_path, run_replay
 from arf.fund import (
@@ -22,6 +23,7 @@ from arf.fund import (
     QuantModel,
     RiskLimits,
     Scorecard,
+    SessionRecord,
     Signal,
     apply_limits,
     blend_signals,
@@ -30,6 +32,7 @@ from arf.fund import (
 )
 from arf.fund.backtest import replay_grid
 from arf.fund.clock import BarClock, DailyClock, LiveClock
+from arf.fund.models import Order
 from arf.fund.pipeline import assess_fund
 
 
@@ -252,6 +255,12 @@ class TestRegistry:
             "arf": ARFModel,
             "arf_forecast": ARFForecastModel,
         }
+
+    def test_fund_data_models_reject_unknown_fields(self):
+        representative_models = (Signal, Order, SessionRecord, Scorecard)
+        for model in representative_models:
+            with pytest.raises(ValidationError):
+                model.model_validate({"unexpected_field": "boom"})
 
     def test_model_inheritance_and_approach(self):
         for cls in ALPHA_MODEL_REGISTRY.values():
