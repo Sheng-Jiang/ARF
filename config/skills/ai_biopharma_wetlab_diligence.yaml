@@ -1,0 +1,47 @@
+id: ai_biopharma_wetlab_diligence
+name: AI Biopharma Wet-Lab Diligence
+category: diligence
+purpose: Standardize 10-point wet-lab evidence review for AI-discovered drug assets.
+version: "1.0"
+scoring_scale: "0-10"
+criteria:
+  - id: target_validation
+    criterion: Target validation
+    weight: 0.15
+    guidance: Human genetic, phenotypic, or orthogonal evidence supports the target.
+  - id: assay_quality
+    criterion: Assay quality
+    weight: 0.12
+    guidance: Reproducible assays have clear readouts and validated controls.
+  - id: in_vitro_potency
+    criterion: In-vitro potency
+    weight: 0.12
+    guidance: Lead activity exceeds a clinically plausible potency threshold.
+  - id: selectivity
+    criterion: Selectivity
+    weight: 0.10
+    guidance: Off-target and counter-screen evidence is sufficiently narrow.
+  - id: pk_pd
+    criterion: PK/PD bridge
+    weight: 0.10
+    guidance: Exposure-response data link preclinical pharmacology to a target dose.
+  - id: toxicology
+    criterion: Toxicology
+    weight: 0.10
+    guidance: GLP or credible GLP-like toxicology de-risks major organ liabilities.
+  - id: translational_model
+    criterion: Translational model
+    weight: 0.08
+    guidance: Models preserve human-relevant biology and clinically interpretable endpoints.
+  - id: differentiation
+    criterion: Clinical differentiation
+    weight: 0.08
+    guidance: Program is differentiated from approved or late-stage alternatives.
+  - id: cmc_scalability
+    criterion: CMC scalability
+    weight: 0.07
+    guidance: Manufacturing route, stability, and supply can scale to trials.
+  - id: execution_evidence
+    criterion: Execution evidence
+    weight: 0.08
+    guidance: Team, IND readiness, and milestone history support delivery credibility.

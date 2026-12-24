@@ -537,21 +537,32 @@ def load_forecasts(as_of: date | None = None) -> pd.DataFrame:
 
 
 def load_forecast_history(as_of: date | None = None) -> pd.DataFrame:
-    """Every forecast revision visible at *as_of*, for the point-in-time replay.
+    """Every visible forecast revision for point-in-time replay.
 
     ``load_forecasts()`` returns a single date (the latest, or an exact one).
     The replay's forecast model filters ``as_of_date <= session`` itself, so
     handing it only the latest snapshot makes it abstain for every earlier
-    session — the blend silently falls back to the lagging ARF model.
+    session — the blend silently falls back to the lagging ARF model. Forecast
+    reruns are append-only in ``forecast_revisions``; keeping them all allows
+    the model to apply the session's ``created_at`` cutoff rather than using a
+    corrected forecast that was not available at the time.
     """
     conn = _open_conn()
     if as_of is not None:
         return conn.execute(
-            "SELECT * FROM forecasts WHERE as_of_date <= ? ORDER BY as_of_date, ticker",
-            [as_of],
+            """
+            SELECT * FROM forecast_revisions
+            WHERE as_of_date <= ?
+              AND (created_at IS NULL OR CAST(created_at AS DATE) <= ?)
+            ORDER BY as_of_date, ticker, horizon_days, model_version, revision
+            """,
+            [as_of, as_of],
         ).fetchdf()
     return conn.execute(
-        "SELECT * FROM forecasts ORDER BY as_of_date, ticker"
+        """
+        SELECT * FROM forecast_revisions
+        ORDER BY as_of_date, ticker, horizon_days, model_version, revision
+        """
     ).fetchdf()
 
 

@@ -1,0 +1,26 @@
+id: flagship_memo_q1_2027
+name: Q1 2027 Solvency and Vertical S-Curves Memo
+category: memo
+purpose: Produce a reproducible flagship investment memo from snapshot and value-chain data.
+version: "1.0"
+inputs:
+  - latest DuckDB snapshot
+  - value_chain_snapshot
+  - universe theme tags
+  - S-Flag and Froth indicators
+outputs:
+  - three-pole comparison
+  - S-Flag vs Froth matrix
+  - theme cohort summary
+  - vertical S-curve table
+  - markdown memo
+workflow:
+  - Resolve the latest complete snapshot or the explicitly requested as-of date.
+  - Aggregate core-universe ranks within US and China and retain explicit 3-pole coverage.
+  - Classify core names by Froth and S-Flag without applying either indicator to percentile ranks.
+  - Summarize themes and five-layer revenue/FCF curves with nullable values preserved.
+  - Emit sorted CSV, JSON, and Markdown artifacts for external memo production.
+guardrails:
+  - Never mutate core 50/50 US-China rankings.
+  - Preserve pd.NA as JSON null.
+  - Require strict Pydantic schema validation with extra fields forbidden.

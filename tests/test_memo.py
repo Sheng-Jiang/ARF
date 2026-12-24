@@ -1,0 +1,201 @@
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from arf.db import init_db, upsert_snapshot
+from arf.memo import (
+    SkillTemplate,
+    WetLabScorecard,
+    build_theme_cohort_table,
+    build_three_pole_table,
+    export_memo_data_pack,
+    load_skill_templates,
+)
+
+SKILLS_PATH = Path(__file__).parent.parent / "config" / "skills"
+UNIVERSE_PATH = Path(__file__).parent.parent / "config" / "universe.yaml"
+
+
+@pytest.fixture
+def conn(tmp_path):
+    connection = init_db(tmp_path / "memo.db")
+    yield connection
+    connection.close()
+
+
+def _snapshot(ticker: str, leg: str, theme: str = "") -> dict:
+    return {
+        "ticker": ticker,
+        "as_of_date": date(2026, 12, 24),
+        "leg": leg,
+        "layer": "L2",
+        "name": ticker,
+        "cohort": "core",
+        "arf": 70.0 if ticker == "NVDA" else 30.0,
+        "e_score": 65.0,
+        "v_score": 75.0,
+        "decile": 3,
+        "froth_flag": ticker == "PLTR",
+        "solvency_stress_flag": ticker == "CRWV",
+        "roe": 0.20,
+        "market_cap_usd": 1e10,
+        "price": 100.0,
+        "revenue_3yr_cagr": 0.12,
+        "free_cash_flow": 1e9,
+        "forward_pe": 20.0,
+        "ps_ratio": 5.0,
+        "policy_premium": False,
+        "data_source": "test",
+        "currency": "USD",
+        "fx_rate_usd": 1.0,
+    }
+
+
+def test_skill_templates_load_and_validate_strictly():
+    templates = load_skill_templates(SKILLS_PATH)
+    assert len(templates) == 3
+    ids = {template.id for template in templates}
+    assert ids == {
+        "ai_biopharma_wetlab_diligence",
+        "flagship_memo_q1_2027",
+        "risk_governance_gatekeeper",
+    }
+    wetlab = next(
+        template
+        for template in templates
+        if isinstance(template, WetLabScorecard)
+    )
+    assert len(wetlab.criteria) == 10
+    assert wetlab.total_weight == pytest.approx(1.0)
+
+
+def test_skill_template_extra_fields_forbidden():
+    with pytest.raises(ValidationError):
+        SkillTemplate(
+            id="bad",
+            name="Bad",
+            category="memo",
+            purpose="Bad",
+            unexpected=True,
+        )
+
+
+def test_wetlab_scorecard_rejects_wrong_count_or_weight(tmp_path):
+    raw = (SKILLS_PATH / "ai_biopharma_wetlab_diligence.yaml").read_text()
+    data = yaml.safe_load(raw)
+    data["criteria"] = data["criteria"][:9]
+    with pytest.raises(ValidationError):
+        WetLabScorecard.model_validate(data)
+
+    data = yaml.safe_load(raw)
+    data["criteria"][0]["weight"] = 0.99
+    skill_dir = tmp_path / "skills"
+    skill_dir.mkdir()
+    (skill_dir / "bad.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="must sum"):
+        load_skill_templates(skill_dir)
+
+
+def test_export_memo_pack_is_complete_sorted_and_nullable_safe(conn, tmp_path):
+    rows = [
+        _snapshot("NVDA", "US"),
+        _snapshot("PLTR", "US"),
+        _snapshot("300394.SZ", "China"),
+        _snapshot("CRWV", "US"),
+    ]
+    upsert_snapshot(
+        conn,
+        pd.DataFrame(rows),
+        date(2026, 12, 24),
+    )
+
+    paths = export_memo_data_pack(
+        conn,
+        tmp_path / "memo",
+        date(2026, 12, 24),
+        UNIVERSE_PATH,
+        SKILLS_PATH,
+    )
+
+    assert set(paths) == {
+        "three_pole",
+        "froth_solvency",
+        "theme_cohorts",
+        "vertical_scurves",
+        "value_chain",
+        "json",
+        "markdown",
+    }
+
+    json_text = (tmp_path / "memo" / "arf_memo_2026-12-24.json").read_text()
+    assert '"s_flag_count"' in json_text
+    assert '"theme_cohorts"' in json_text
+    assert '"skills"' in json_text
+
+    markdown = (tmp_path / "memo" / "arf_memo_2026-12-24.md").read_text()
+    assert "# Q1 2027 Flagship Memo Data Pack" in markdown
+    assert "S-Flag vs. Froth Matrix" in markdown
+
+    csv_text = (
+        tmp_path / "memo" / "arf_memo_2026-12-24_three_pole.csv"
+    ).read_text()
+    assert "leg,cohort,company_count" in csv_text
+
+
+def test_export_rejects_missing_as_of(conn, tmp_path):
+    with pytest.raises(ValueError, match="No snapshot exists"):
+        export_memo_data_pack(
+            conn,
+            tmp_path / "memo",
+            date(1999, 1, 1),
+            UNIVERSE_PATH,
+            SKILLS_PATH,
+        )
+
+
+def test_three_pole_merges_legacy_null_and_explicit_core_cohorts(conn):
+    rows = [
+        _snapshot("NVDA", "US"),
+        _snapshot("AMD", "US"),
+    ]
+    rows[0]["cohort"] = None
+    rows[1]["cohort"] = "core"
+    upsert_snapshot(conn, pd.DataFrame(rows), date(2026, 12, 24))
+
+    table = build_three_pole_table(conn, date(2026, 12, 24))
+    us_core = table[(table["leg"] == "US") & (table["cohort"] == "core")]
+
+    assert len(us_core) == 1
+    assert int(us_core.iloc[0]["company_count"]) == 2
+
+
+def test_theme_table_explodes_multi_theme_companies(conn, tmp_path):
+    universe_path = tmp_path / "universe.yaml"
+    universe_path.write_text(
+        yaml.safe_dump([
+            {
+                "ticker": "TEST",
+                "name": "Test",
+                "leg": "US",
+                "themes": ["ai_biopharma", "private_watch"],
+            }
+        ]),
+        encoding="utf-8",
+    )
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([_snapshot("TEST", "US")]),
+        date(2026, 12, 24),
+    )
+
+    table = build_theme_cohort_table(
+        conn,
+        date(2026, 12, 24),
+        universe_path,
+    )
+
+    assert set(table["theme"]) == {"ai_biopharma", "private_watch"}

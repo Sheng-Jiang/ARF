@@ -2,15 +2,18 @@ import json
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
+import duckdb
 import pandas as pd
 import pytest
 
 from arf.db import (
+    _SCHEMA_FORECASTS,
     finish_run,
     init_db,
     list_pool_ids,
     query_candidates,
     query_fetch_outcomes,
+    query_forecast_revisions,
     query_forecasts,
     query_gemini_summaries,
     query_idrs,
@@ -1159,6 +1162,56 @@ class TestForecasts:
         latest_df = query_latest_forecasts(conn, horizon_days=90)
         assert len(latest_df) == 2
         assert latest_df.iloc[0]["ticker"] == "300308.SZ"
+
+    def test_upsert_appends_revisions_and_keeps_latest_query(self, conn):
+        key = {
+            "ticker": "NVDA",
+            "as_of_date": date(2026, 10, 28),
+            "horizon_days": 90,
+            "model_version": "v1.0",
+        }
+        upsert_forecasts(
+            conn,
+            [{**key, "predicted_rev_growth": 0.30, "expected_beat_pct": 0.05}],
+        )
+        upsert_forecasts(
+            conn,
+            [{**key, "predicted_rev_growth": 0.50, "expected_beat_pct": 0.20}],
+        )
+
+        revisions = query_forecast_revisions(conn, ticker="NVDA")
+        latest = query_forecasts(conn, ticker="NVDA")
+        assert revisions["revision"].tolist() == [1, 2]
+        assert revisions["predicted_rev_growth"].tolist() == [0.30, 0.50]
+        assert len(latest) == 1
+        assert latest.iloc[0]["predicted_rev_growth"] == 0.50
+
+    def test_init_backfills_legacy_forecast_once(self, tmp_path):
+        db_path = tmp_path / "legacy_forecasts.db"
+        legacy = duckdb.connect(str(db_path))
+        legacy.execute(_SCHEMA_FORECASTS)
+        legacy.execute(
+            """
+            INSERT INTO forecasts (
+                ticker, as_of_date, horizon_days, predicted_rev_growth,
+                model_version, created_at
+            ) VALUES (
+                'NVDA', DATE '2026-10-28', 90, 0.42, 'v1.0',
+                TIMESTAMP '2026-10-28 20:00:00'
+            )
+            """
+        )
+        legacy.close()
+
+        migrated = init_db(db_path)
+        assert query_forecast_revisions(migrated, ticker="NVDA")[
+            ["revision", "predicted_rev_growth"]
+        ].values.tolist() == [[1, 0.42]]
+        migrated.close()
+
+        reopened = init_db(db_path)
+        assert len(query_forecast_revisions(reopened, ticker="NVDA")) == 1
+        reopened.close()
 
 
 
