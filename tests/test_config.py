@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from arf.config import (
     get_theme,
     load_universe,
 )
+from scripts.build_pool_universe import build_universe
 
 UNIVERSE_PATH = Path(__file__).parent.parent / "config" / "universe.yaml"
 
@@ -181,6 +183,21 @@ def test_policy_premium_flag_on_cambricon_and_smic(universe):
     tickers = {e.ticker: e for e in universe}
     assert tickers["688256.SH"].policy_premium is True
     assert tickers["688981.SH"].policy_premium is True
+
+
+def test_manual_off_balance_sheet_stress_is_curated(universe):
+    tickers = {e.ticker: e for e in universe}
+    assert tickers["CRWV"].off_balance_sheet_stress is True
+
+
+def test_universe_builder_preserves_manual_stress(tmp_path: Path):
+    copied = tmp_path / "universe.yaml"
+    shutil.copyfile(UNIVERSE_PATH, copied)
+
+    entries = build_universe(ACTIVE_POOL, copied)
+    by_ticker = {str(entry["ticker"]): entry for entry in entries}
+
+    assert by_ticker["CRWV"]["off_balance_sheet_stress"] is True
 
 
 def test_preipo_entries_have_no_required_numeric_arf(universe):

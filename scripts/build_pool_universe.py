@@ -285,6 +285,7 @@ HEADER = """# ARF Seed Universe — quarterly 50/50 pool
 #   pool: active quarter id (e.g. "2026Q3") or null (watchlist / observation)
 #   listed_at: first public listing date (rotation's "new listing" signal)
 #   themes: list of thematic tags (ai_biopharma | eu_chokepoint | agentic_cyber | private_watch)
+#   off_balance_sheet_stress: manual S-Flag input for material SPV/RVG guarantees
 #   notes: free-text context
 """
 
@@ -299,6 +300,7 @@ def _base_entry(ticker: str, data: tuple, themes: list[str] | None = None) -> di
         "pure_play_pct": pure_play,
         "primary_exchange": exchange,
         "policy_premium": False,
+        "off_balance_sheet_stress": ticker in {"CRWV", "NBIS"},
         "cohort": "watch",
         "pool": None,
         "listed_at": listed_at,

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from pydantic import ValidationError
 
 from arf.cio import build_cockpit, default_mandate_path, run_replay
 from arf.fund import (
@@ -252,6 +253,16 @@ class TestRegistry:
             "arf": ARFModel,
             "arf_forecast": ARFForecastModel,
         }
+
+    def test_fund_data_models_reject_unknown_fields(self):
+        with pytest.raises(ValidationError):
+            Signal(
+                model_name="arf",
+                ticker="NVDA",
+                date="2026-06-01",
+                value=0.5,
+                unexpected_field="boom",
+            )
 
     def test_model_inheritance_and_approach(self):
         for cls in ALPHA_MODEL_REGISTRY.values():

@@ -23,6 +23,7 @@ class Signal(BaseModel):
     This is the output of any AlphaModel. The generator is the AlphaModel;
     the thing it generates is a Signal.
     """
+    model_config = ConfigDict(extra="forbid")
 
     model_name: str = Field(description="which alpha model produced it, e.g. 'arf'")
     ticker: str
@@ -35,6 +36,7 @@ class Signal(BaseModel):
 
 class QuantSignals(BaseModel):
     """All signals for a single ticker on a single date."""
+    model_config = ConfigDict(extra="forbid")
 
     ticker: str
     date: str
@@ -101,6 +103,7 @@ class PriceClient(Protocol):
 
 class Position(BaseModel):
     """Signed share count in one ticker. Negative = short."""
+    model_config = ConfigDict(extra="forbid")
 
     ticker: str
     shares: int
@@ -108,6 +111,7 @@ class Position(BaseModel):
 
 class Order(BaseModel):
     """An instruction to trade. `price` is the caller's reference price."""
+    model_config = ConfigDict(extra="forbid")
 
     ticker: str
     side: Literal["buy", "sell"]
@@ -117,6 +121,7 @@ class Order(BaseModel):
 
 class Fill(BaseModel):
     """An executed order at its actual fill price."""
+    model_config = ConfigDict(extra="forbid")
 
     ticker: str
     side: Literal["buy", "sell"]

@@ -1201,6 +1201,7 @@
   pure_play_pct: 90
   primary_exchange: NASDAQ
   policy_premium: false
+  off_balance_sheet_stress: true
   cohort: newcomer
   pool: 2026Q3
   listed_at: '2025-03-28'

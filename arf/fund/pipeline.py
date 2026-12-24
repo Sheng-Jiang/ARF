@@ -18,7 +18,7 @@ from math import isclose, isfinite
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from arf.fund.broker import Broker
 from arf.fund.clock import Clock, MissingPriceError, clock_for, execution_policy, is_intraday
@@ -44,6 +44,7 @@ _CASH_TOLERANCE = 0.01
 
 class TickerSkip(BaseModel):
     """A requested name that could not be traded this cycle, and why."""
+    model_config = ConfigDict(extra="forbid")
 
     ticker: str
     reason: str
@@ -51,6 +52,7 @@ class TickerSkip(BaseModel):
 
 class StrategyRecord(BaseModel):
     """One strategy's slice of a cycle: its analysts' views and its sleeve."""
+    model_config = ConfigDict(extra="forbid")
 
     name: str
     slice: float  # normalized capital slice of the fund
@@ -64,6 +66,7 @@ class StrategyRecord(BaseModel):
 
 class DecisionRecord(BaseModel):
     """An auditable assessment, without orders or broker accounting."""
+    model_config = ConfigDict(extra="forbid")
 
     schema_version: Literal[2] = 2
     fund: str
@@ -81,6 +84,7 @@ class DecisionRecord(BaseModel):
 
 class CycleRecord(BaseModel):
     """One tick of the fund, fully serialized."""
+    model_config = ConfigDict(extra="forbid")
 
     schema_version: Literal[2] = 2
     fund: str
@@ -368,6 +372,7 @@ class BookMismatch(RuntimeError):
 
 class FundState(BaseModel):
     """What the fund carries between sessions."""
+    model_config = ConfigDict(extra="forbid")
 
     positions: dict[str, int] = Field(default_factory=dict)
     cash: float
@@ -383,6 +388,7 @@ class FundState(BaseModel):
 
 class SessionRecord(BaseModel):
     """One session of the fund, fully serialized and hash-chained."""
+    model_config = ConfigDict(extra="forbid")
 
     schema_version: Literal[2] = 2
     fund: str

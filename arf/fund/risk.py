@@ -28,6 +28,7 @@ class RiskLimits(BaseModel):
 
 class ClampEvent(BaseModel):
     """One limit firing — recorded so every clamp is explainable."""
+    model_config = ConfigDict(extra="forbid")
 
     limit: Literal["max_position_pct", "max_gross_exposure"]
     ticker: str | None = None  # None for the portfolio-level gross clamp
@@ -37,6 +38,7 @@ class ClampEvent(BaseModel):
 
 class RiskResult(BaseModel):
     """Clamped weights plus the audit trail of every limit that fired."""
+    model_config = ConfigDict(extra="forbid")
 
     weights: dict[str, float]
     clamps: list[ClampEvent]
