@@ -173,6 +173,31 @@ def test_pd_na_and_nan_safety(conn):
     assert us_leg.median_growth_gap_delta is None
 
 
+def test_min_arf_move_zero_omits_unchanged_flat_tickers(conn):
+    d1 = date(2026, 11, 23)
+    d2 = date(2026, 11, 30)
+
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([
+            _row("FLAT_US", d1, leg="US", arf=62.5, decile=4),
+            _row("FLAT_CN", d1, leg="China", arf=45.0, decile=6),
+        ]),
+        d1,
+    )
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([
+            _row("FLAT_US", d2, leg="US", arf=62.5, decile=4),
+            _row("FLAT_CN", d2, leg="China", arf=45.0, decile=6),
+        ]),
+        d2,
+    )
+
+    delta = compute_weekly_delta(conn, min_arf_move=0.0, min_decile_move=1)
+    assert delta.movers == []
+
+
 def test_legacy_db_missing_optional_columns(tmp_path):
     db_path = tmp_path / "legacy_alerts.db"
     c = duckdb.connect(str(db_path))

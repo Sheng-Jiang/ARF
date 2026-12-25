@@ -804,6 +804,7 @@ def query_thermometer_series(conn: duckdb.DuckDBPyConnection) -> pd.DataFrame:
                 WHERE (leg = 'US' AND roe < 0.10 AND ps_ratio > 25) OR
                       (leg = 'China' AND roe < 0.12 AND ps_ratio > 25)
             ) AS count_absolute_froth,
+            COUNT(*) FILTER (WHERE COALESCE(solvency_stress_flag, FALSE) = TRUE) AS count_solvency_stress,
             MEDIAN(ev_sales_5yr_percentile) AS median_ev_sales_pct,
             MEDIAN(implied_growth_gap) * 100 AS median_growth_gap_pct,
             MEDIAN(arf) AS median_arf

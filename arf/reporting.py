@@ -201,6 +201,15 @@ def render_thermometer_html(thermo: pd.DataFrame) -> str:
                 name=f"{leg} — ARF ≥ 90 count",
                 line={"dash": "dot", "width": 1},
             ))
+            if "count_solvency_stress" in leg_df.columns:
+                fig.add_trace(go.Scatter(
+                    x=leg_df["as_of_date"],
+                    y=leg_df["count_solvency_stress"],
+                    mode="lines+markers",
+                    name=f"{leg} — S-Flag solvency stress count",
+                    line={"width": 2.5},
+                    marker={"symbol": "diamond", "size": 7},
+                ))
 
     fig.update_layout(
         title="ARF Bubble Thermometer",

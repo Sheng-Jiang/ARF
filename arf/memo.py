@@ -20,7 +20,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from arf.config import load_universe
 from arf.db import init_db
 from arf.diligence import DiligenceCriterion, DiligenceScorecard
-from arf.memo_render import default_shock_scenarios, render_flagship_memo_html
+from arf.memo_render import (
+    DEFAULT_VALUE_CHAIN_PATH,
+    default_shock_scenarios,
+    render_flagship_memo_html,
+)
 
 
 class SkillTemplate(BaseModel):
@@ -177,7 +181,7 @@ def build_froth_solvency_matrix(
         FROM snapshots
         WHERE as_of_date = ?
           AND leg IN ('US', 'China')
-          AND COALESCE(cohort, 'core') = 'core'
+          AND COALESCE(cohort, 'core') IN ('core', 'newcomer')
         GROUP BY leg, froth, solvency_stress
         ORDER BY leg, froth DESC, solvency_stress DESC
         """,
@@ -434,7 +438,7 @@ def export_memo_data_pack(
     emit_html: bool = True,
     lang: Literal["en", "zh"] = "en",
     include_tearsheet: bool = True,
-    value_chain_path: Path = Path("config/value_chain.yaml"),
+    value_chain_path: Path = DEFAULT_VALUE_CHAIN_PATH,
 ) -> dict[str, str]:
     """Export reproducible memo artifacts and return their paths."""
 
@@ -527,7 +531,7 @@ def main() -> None:
     parser.add_argument("--no-html", action="store_true")
     parser.add_argument("--no-tearsheet", action="store_true")
     parser.add_argument(
-        "--value-chain", type=Path, default=Path("config/value_chain.yaml")
+        "--value-chain", type=Path, default=DEFAULT_VALUE_CHAIN_PATH
     )
     args = parser.parse_args()
 

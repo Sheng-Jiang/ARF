@@ -365,6 +365,14 @@ if as_of is not None:
 
     # ── Active Flag Spotlight ─────────────────────────────────────────────────
     st.subheader(tr("★ Froth 与 ⚠ S-Flag 当前触发聚焦", "★ Froth & ⚠ S-Flag Active Spotlight"))
+    st.caption(
+        tr(
+            "口径说明：本表同时列出**核心池与新晋池（Core + Newcomer）**已评分个股；"
+            "上方图 1 趋势线仅追踪**核心池（Core only）**，以保持历史可比性。",
+            "Scope: this spotlight lists both **Core + Newcomer** scored names; "
+            "Chart 1 trends track **Core only** for historical comparability.",
+        )
+    )
     if scored.empty:
         flagged = pd.DataFrame()
     else:
@@ -418,10 +426,13 @@ if as_of is not None:
                 flag_parts.append("⚠ S-Flag")
             dec_val = r.get("decile")
             dec_str = f"D{int(dec_val)}" if dec_val is not None and pd.notna(dec_val) else "—"
+            cohort_text = _fmt_text(r.get("cohort"))
+            cohort_str = "core" if cohort_text == "—" else cohort_text
             spotlight_rows.append({
                 tr("代码", "Ticker"): _fmt_text(r.get("ticker")),
                 tr("名称", "Name"): _fmt_text(r.get("name")),
                 tr("板块", "Leg"): _fmt_text(r.get("leg")),
+                tr("分组", "Cohort"): cohort_str,
                 tr("层级", "Layer"): _fmt_text(r.get("layer")),
                 tr("十分位", "Decile"): dec_str,
                 tr("标识", "Flags"): " · ".join(flag_parts),

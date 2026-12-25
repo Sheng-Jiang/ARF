@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date
 from pathlib import Path
 from typing import Literal
@@ -41,6 +42,7 @@ from webapp.mobile import inject_mobile_css, show_plotly
 from webapp.ui import get_current_lang, render_sidebar, tr
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+log = logging.getLogger(__name__)
 SKILLS_DIR = _REPO_ROOT / "config" / "skills"
 VALUE_CHAIN_PATH = _REPO_ROOT / "config" / "value_chain.yaml"
 _ARCHIVE_SUMMARY_COLUMNS = [
@@ -197,10 +199,17 @@ def _reconstruct_assessment(row: pd.Series) -> DiligenceAssessment:
     )
     score_raw = row.get("weighted_score")
     weighted_score = float(score_raw) if score_raw is not None and pd.notna(score_raw) else 0.0
-    verdict_raw = _fmt_text(row.get("verdict"))
-    verdict: Literal["GO", "CONDITIONAL", "NO_GO"] = (
-        verdict_raw if verdict_raw in ("GO", "CONDITIONAL", "NO_GO") else "NO_GO"
-    )
+    raw_verdict = row.get("verdict")
+    verdict_norm = _fmt_text(raw_verdict).upper()
+    verdict: Literal["GO", "CONDITIONAL", "NO_GO"]
+    if verdict_norm == "GO":
+        verdict = "GO"
+    elif verdict_norm == "CONDITIONAL":
+        verdict = "CONDITIONAL"
+    elif verdict_norm == "NO_GO":
+        verdict = "NO_GO"
+    else:
+        raise ValueError(f"Unrecognized stored verdict: {raw_verdict!r}")
 
     return DiligenceAssessment(
         scorecard_id=str(row.get("scorecard_id") or ""),
@@ -654,21 +663,6 @@ with tab_dd:
                 ):
                     try:
                         assessment_id = save_diligence_assessment(data.get_conn(), assessment)
-                        persisted = data.persist_db_to_gcs()
-                        if persisted:
-                            st.success(
-                                tr(
-                                    f"已保存并同步至云端：{assessment_id}",
-                                    f"Saved and synced to cloud archive: {assessment_id}",
-                                )
-                            )
-                        else:
-                            st.success(
-                                tr(
-                                    f"已保存至本地档案库：{assessment_id}",
-                                    f"Saved to archive: {assessment_id}",
-                                )
-                            )
                     except (duckdb.Error, ValueError) as exc:
                         st.error(
                             tr(
@@ -676,6 +670,54 @@ with tab_dd:
                                 f"Failed to save assessment: {exc}",
                             )
                         )
+                    else:
+                        if data.DATA_SOURCE == "gcs":
+                            synced = False
+                            sync_exc: Exception | None = None
+                            try:
+                                synced = bool(data.persist_db_to_gcs())
+                            except Exception as exc:  # noqa: BLE001 — keep UI resilient after local DB commit
+                                log.warning(
+                                    "GCS sync failed after saving diligence assessment %s: %s",
+                                    assessment_id,
+                                    exc,
+                                )
+                                sync_exc = exc
+
+                            if sync_exc is not None:
+                                st.warning(
+                                    tr(
+                                        f"已保存至当前实例临时本地副本（{assessment_id}），"
+                                        f"但同步至 GCS 失败：{sync_exc}。请稍后刷新数据或重试。",
+                                        f"Saved assessment {assessment_id} to the temporary local copy, "
+                                        f"but syncing to GCS failed: {sync_exc}. Refresh data or retry later.",
+                                    )
+                                )
+                            elif synced:
+                                st.success(
+                                    tr(
+                                        f"已保存并同步至云端：{assessment_id}",
+                                        f"Saved and synced to cloud archive: {assessment_id}",
+                                    )
+                                )
+                            else:
+                                st.warning(
+                                    tr(
+                                        f"已保存至当前实例临时本地副本（{assessment_id}），"
+                                        "但未同步至 GCS（检测到更新的管线数据库已覆盖当前实例）。"
+                                        "请先刷新数据后再重新保存。",
+                                        f"Saved assessment {assessment_id} only to the temporary local copy; "
+                                        "it was NOT synced to GCS because a newer pipeline DB superseded this "
+                                        "instance. Refresh data before saving again.",
+                                    )
+                                )
+                        else:
+                            st.success(
+                                tr(
+                                    f"已保存至本地档案库：{assessment_id}",
+                                    f"Saved locally to archive: {assessment_id}",
+                                )
+                            )
 
     st.divider()
     st.markdown(
@@ -685,24 +727,54 @@ with tab_dd:
         )
     )
     filter_choices = [""] + sorted(scorecards.keys())
-    filter_scorecard_id = st.selectbox(
-        tr("按评分卡筛选", "Filter by Scorecard"),
-        filter_choices,
-        format_func=lambda cid: (
-            "All / 全部"
-            if not cid
-            else f"{scorecards[cid].name} ({cid})"
-        ),
-        key="dd_archive_filter_scorecard",
-    )
+    arch_f1, arch_f2 = st.columns([2, 1])
+    with arch_f1:
+        filter_scorecard_id = st.selectbox(
+            tr("按评分卡筛选", "Filter by Scorecard"),
+            filter_choices,
+            format_func=lambda cid: (
+                "All / 全部"
+                if not cid
+                else f"{scorecards[cid].name} ({cid})"
+            ),
+            key="dd_archive_filter_scorecard",
+        )
+    with arch_f2:
+        filter_ticker = st.text_input(
+            tr("按代码筛选（可选）", "Filter by Ticker (Optional)"),
+            value="",
+            placeholder="e.g. NVDA",
+            key="dd_archive_filter_ticker",
+        ).strip().upper()
+
+    archive_limit = 200
     archive_df = pd.DataFrame()
+    total_archive_count = 0
     cur_arch = data.get_cursor()
     try:
         archive_df = query_diligence_assessments(
             cur_arch,
             scorecard_id=filter_scorecard_id or None,
-            limit=50,
+            ticker=filter_ticker or None,
+            limit=archive_limit,
         )
+        count_clauses: list[str] = []
+        count_params: list[object] = []
+        if filter_scorecard_id:
+            count_clauses.append("scorecard_id = ?")
+            count_params.append(filter_scorecard_id)
+        if filter_ticker:
+            count_clauses.append("UPPER(ticker) = ?")
+            count_params.append(filter_ticker)
+        count_where = f"WHERE {' AND '.join(count_clauses)}" if count_clauses else ""
+        try:
+            count_row = cur_arch.execute(
+                f"SELECT COUNT(*) FROM diligence_assessments {count_where}",
+                count_params,
+            ).fetchone()
+            total_archive_count = int(count_row[0]) if count_row and count_row[0] is not None else 0
+        except duckdb.CatalogException:
+            total_archive_count = 0
     except duckdb.Error as exc:
         st.warning(
             tr(f"读取尽调档案库失败：{exc}", f"Could not load diligence archive: {exc}")
@@ -718,6 +790,24 @@ with tab_dd:
             )
         )
     else:
+        shown_count = len(archive_df)
+        total_display = max(total_archive_count, shown_count)
+        if total_display > shown_count:
+            st.caption(
+                tr(
+                    f"显示 {shown_count} / {total_display} 条已归档评估记录"
+                    f"（已截断为最新 {shown_count} 条，请使用上方筛选条件缩小范围）。",
+                    f"Showing {shown_count} of {total_display} archived assessments "
+                    f"(truncated to the latest {shown_count}; use filters above to narrow results).",
+                )
+            )
+        else:
+            st.caption(
+                tr(
+                    f"显示 {shown_count} / {total_display} 条已归档评估记录",
+                    f"Showing {shown_count} of {total_display} archived assessments",
+                )
+            )
         summary_cols = [c for c in _ARCHIVE_SUMMARY_COLUMNS if c in archive_df.columns]
         st.dataframe(archive_df[summary_cols], use_container_width=True, hide_index=True)
 

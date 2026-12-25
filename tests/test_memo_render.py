@@ -375,6 +375,54 @@ def test_default_shock_scenarios_valid_and_missing_yaml(tmp_path):
     assert default_shock_scenarios(tmp_path / "does_not_exist.yaml") == []
 
 
+def test_default_shock_scenarios_resolves_outside_repo_root(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    scenarios = default_shock_scenarios()
+    assert len(scenarios) == 2
+    assert {sc["id"] for sc in scenarios} == {
+        "eu_l2_euv_bottleneck",
+        "us_l3_credit_squeeze",
+    }
+
+
+def test_render_shock_missing_impact_and_month_uses_neutral_and_dash():
+    frames = _sample_frames()
+    scenarios = [
+        {
+            "id": "missing_fields_case",
+            "source": "EU:L2",
+            "magnitude": -0.10,
+            "direction": "downstream",
+            "horizon_months": 12,
+            "affected_nodes": 3,
+            "title_en": "Missing & Zero Case",
+            "description_en": "Checks neutral styling and dash formatting.",
+            "rows": [
+                {"month": None, "node": "US:L1", "impact": None},
+                {"month": 6, "node": "US:L2", "impact": 0.0},
+                {"month": "bad", "node": "US:L3", "impact": "oops"},
+                {"month": 12, "node": "US:L4", "impact": 0.15},
+                {"month": 18, "node": "US:L5", "impact": -0.20},
+            ],
+        }
+    ]
+    html = render_flagship_memo_html(
+        AS_OF,
+        **frames,
+        lang="en",
+        shock_scenarios=scenarios,
+    )
+
+    assert "M+—" not in html
+    assert '<td class="center mono">—</td>' in html
+    assert '<td class="num impact-neutral">—</td>' in html
+    assert '<td class="num impact-neutral">+0.0%</td>' in html
+    assert '<td class="num impact-pos">+15.0%</td>' in html
+    assert '<td class="num impact-neg">-20.0%</td>' in html
+    assert 'bar-fill neutral' in html
+    assert "Core + Newcomer" in html
+
+
 def test_build_flagged_names_table_ordering_cohort_and_empty(tmp_path):
     conn = init_db(tmp_path / "flagged.db")
     try:

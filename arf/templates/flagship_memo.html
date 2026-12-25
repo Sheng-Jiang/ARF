@@ -401,6 +401,10 @@
     background: var(--pos);
   }
 
+  .bar-fill.neutral {
+    background: var(--ink-subtle);
+  }
+
   .impact-neg {
     color: var(--froth);
     font-weight: 600;
@@ -409,6 +413,11 @@
   .impact-pos {
     color: var(--pos);
     font-weight: 600;
+  }
+
+  .impact-neutral {
+    color: var(--ink-subtle);
+    font-weight: 400;
   }
 
   /* ── Tear-Sheet (Page 2 / Last Page) ── */
@@ -924,12 +933,12 @@
             <tbody>
               {% for r in sc.rows %}
               <tr>
-                <td class="center mono">M+{{ r.month }}</td>
+                <td class="center mono">{{ r.month_fmt }}</td>
                 <td class="mono">{{ r.node }}</td>
-                <td class="num {% if r.is_negative %}impact-neg{% else %}impact-pos{% endif %}">{{ r.impact_fmt }}</td>
+                <td class="num {{ r.impact_class }}">{{ r.impact_fmt }}</td>
                 <td>
                   <span class="bar-track">
-                    <span class="bar-fill {% if r.is_negative %}neg{% else %}pos{% endif %}" style="width: {{ r.bar_width_pct }}%;"></span>
+                    <span class="bar-fill {{ r.bar_class }}" style="width: {{ r.bar_width_pct }}%;"></span>
                   </span>
                 </td>
               </tr>

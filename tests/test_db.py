@@ -542,6 +542,35 @@ class TestThermometerCohortFilter:
         upsert_snapshot(conn, df, date(2026, 8, 9))
         assert query_thermometer_series(conn).iloc[0]["median_arf"] == 40.0
 
+    def test_count_solvency_stress_handles_nulls_and_excludes_newcomers(self, conn):
+        from arf.db import query_thermometer_series
+
+        df = pd.DataFrame([
+            {"ticker": "C1", "leg": "US", "cohort": "core", "arf": 50.0,
+             "froth_flag": False, "solvency_stress_flag": True, "roe": 0.1,
+             "ps_ratio": 3.0, "ev_sales_5yr_percentile": 50.0, "implied_growth_gap": 0.01,
+             "name": "core-sflag"},
+            {"ticker": "C2", "leg": "US", "cohort": None, "arf": 45.0,
+             "froth_flag": False, "solvency_stress_flag": True, "roe": 0.1,
+             "ps_ratio": 3.0, "ev_sales_5yr_percentile": 50.0, "implied_growth_gap": 0.01,
+             "name": "legacy-core-sflag"},
+            {"ticker": "C3", "leg": "US", "cohort": "core", "arf": 40.0,
+             "froth_flag": False, "solvency_stress_flag": None, "roe": 0.1,
+             "ps_ratio": 3.0, "ev_sales_5yr_percentile": 50.0, "implied_growth_gap": 0.01,
+             "name": "core-null-sflag"},
+            {"ticker": "C4", "leg": "US", "cohort": "core", "arf": 35.0,
+             "froth_flag": False, "solvency_stress_flag": False, "roe": 0.1,
+             "ps_ratio": 3.0, "ev_sales_5yr_percentile": 50.0, "implied_growth_gap": 0.01,
+             "name": "core-false-sflag"},
+            {"ticker": "N1", "leg": "US", "cohort": "newcomer", "arf": 95.0,
+             "froth_flag": True, "solvency_stress_flag": True, "roe": 0.0,
+             "ps_ratio": 30.0, "ev_sales_5yr_percentile": 90.0, "implied_growth_gap": 0.2,
+             "name": "newcomer-sflag"},
+        ])
+        upsert_snapshot(conn, df, date(2026, 8, 9))
+        row = query_thermometer_series(conn).iloc[0]
+        assert int(row["count_solvency_stress"]) == 2
+
 
 class TestSchemaMigration:
     def test_cohort_column_added_to_an_existing_db(self, tmp_path):

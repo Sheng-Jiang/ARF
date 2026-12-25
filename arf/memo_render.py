@@ -15,7 +15,7 @@ from jinja2 import Environment, FileSystemLoader
 from arf.value_chain import simulate_counterfactual
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
-DEFAULT_VALUE_CHAIN_PATH = Path("config/value_chain.yaml")
+DEFAULT_VALUE_CHAIN_PATH = Path(__file__).resolve().parents[1] / "config" / "value_chain.yaml"
 
 _MISSING = "—"
 
@@ -241,8 +241,8 @@ def _labels(lang: Literal["en", "zh"]) -> dict[str, str]:
             "s1_title": "三极横向对比（美 / 中 / 欧）",
             "s1_note": "各市场按独立分位池打分，不跨市场混排；展示各分组中位 ARF、估值/暴露得分及风险标志计数。",
             "s2_title": "★ Froth 与 ⚠ S-Flag 风险矩阵及预警名单",
-            "s2_note": "★ Froth 衡量估值过度拉伸（D1 且 ROE < CoE 且 P/S > 25）；⚠ S-Flag 衡量 Eco-Mesh 2/3 项偿付压力触发。",
-            "s2_matrix_title": "泡沫 × 偿付压力分布矩阵（核心池）",
+            "s2_note": "★ Froth 衡量估值过度拉伸（D1 且 ROE < CoE 且 P/S > 25）；⚠ S-Flag 衡量 Eco-Mesh 2/3 项偿付压力触发；汇总范围涵盖核心池（Core）+ 新秀池（Newcomer）已评分标的。",
+            "s2_matrix_title": "泡沫 × 偿付压力分布矩阵（核心池 + 新秀池）",
             "s2_flagged_title": "当期触发预警标的清单",
             "s3_title": "主题分层与五层垂直 S 曲线",
             "s3_note": "自由现金流（FCF）已统一按报表币种汇率折算为美元中位数，避免 ADR 跨币种失真。",
@@ -330,9 +330,10 @@ def _labels(lang: Literal["en", "zh"]) -> dict[str, str]:
         "s2_title": "Froth vs. S-Flag Risk Matrix & Active Flagged Names",
         "s2_note": (
             "★ Froth identifies extreme valuation stretch (D1 with ROE < CoE and P/S > 25); "
-            "⚠ S-Flag marks Eco-Mesh 2-of-3 solvency stress triggers."
+            "⚠ S-Flag marks Eco-Mesh 2-of-3 solvency stress triggers. "
+            "Includes both Core + Newcomer scored cohorts."
         ),
-        "s2_matrix_title": "Risk Matrix (Core Cohort)",
+        "s2_matrix_title": "Risk Matrix (Core + Newcomer Cohorts)",
         "s2_flagged_title": "Active Flagged Names",
         "s3_title": "Theme Cohorts & 5-Layer Vertical S-Curves",
         "s3_note": (
@@ -565,18 +566,31 @@ def _format_shock_scenarios(
             if impact is None:
                 impact_fmt = _MISSING
                 width = 0.0
-                is_neg = True
+                impact_class = "impact-neutral"
+                bar_class = "neutral"
+            elif impact == 0.0:
+                impact_fmt = f"{impact * 100:+.1f}%"
+                width = 0.0
+                impact_class = "impact-neutral"
+                bar_class = "neutral"
+            elif impact < 0.0:
+                impact_fmt = f"{impact * 100:+.1f}%"
+                width = min(100.0, max(4.0, abs(impact) * 100.0))
+                impact_class = "impact-neg"
+                bar_class = "neg"
             else:
                 impact_fmt = f"{impact * 100:+.1f}%"
                 width = min(100.0, max(4.0, abs(impact) * 100.0))
-                is_neg = impact < 0
+                impact_class = "impact-pos"
+                bar_class = "pos"
             formatted_rows.append(
                 {
-                    "month": int(round(month_val)) if month_val is not None else _MISSING,
+                    "month_fmt": f"M+{int(round(month_val))}" if month_val is not None else _MISSING,
                     "node": _to_text(entry.get("node")),
                     "impact_fmt": impact_fmt,
                     "bar_width_pct": f"{width:.1f}",
-                    "is_negative": is_neg,
+                    "impact_class": impact_class,
+                    "bar_class": bar_class,
                 }
             )
         mag = _to_float(sc.get("magnitude"))

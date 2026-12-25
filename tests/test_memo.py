@@ -10,6 +10,8 @@ from arf.db import init_db, upsert_snapshot
 from arf.memo import (
     SkillTemplate,
     WetLabScorecard,
+    build_flagged_names_table,
+    build_froth_solvency_matrix,
     build_theme_cohort_table,
     build_three_pole_table,
     build_vertical_scurve_table,
@@ -215,6 +217,36 @@ def test_three_pole_merges_legacy_null_and_explicit_core_cohorts(conn):
 
     assert len(us_core) == 1
     assert int(us_core.iloc[0]["company_count"]) == 2
+
+
+def test_newcomer_sflag_consistent_across_three_pole_matrix_and_flagged(conn):
+    core_clean = _snapshot("NVDA", "US")
+    core_clean["cohort"] = "core"
+    core_clean["solvency_stress_flag"] = False
+    core_clean["froth_flag"] = False
+
+    newcomer_sflag = _snapshot("CRWV", "US")
+    newcomer_sflag["cohort"] = "newcomer"
+    newcomer_sflag["solvency_stress_flag"] = True
+    newcomer_sflag["froth_flag"] = False
+
+    newcomer_sflag_cn = _snapshot("NBIS", "China")
+    newcomer_sflag_cn["cohort"] = "newcomer"
+    newcomer_sflag_cn["solvency_stress_flag"] = True
+    newcomer_sflag_cn["froth_flag"] = False
+
+    as_of = date(2026, 12, 24)
+    upsert_snapshot(conn, pd.DataFrame([core_clean, newcomer_sflag, newcomer_sflag_cn]), as_of)
+
+    three_pole = build_three_pole_table(conn, as_of)
+    matrix = build_froth_solvency_matrix(conn, as_of)
+    flagged = build_flagged_names_table(conn, as_of)
+
+    assert int(three_pole["s_flag_count"].sum()) == 2
+    assert int(matrix.loc[matrix["solvency_stress"], "company_count"].sum()) == 2
+    assert int(matrix["company_count"].sum()) == int(three_pole["company_count"].sum())
+    assert set(flagged["ticker"]) == {"CRWV", "NBIS"}
+    assert set(flagged["cohort"]) == {"newcomer"}
 
 
 def test_theme_table_explodes_multi_theme_companies(conn, tmp_path):

@@ -340,8 +340,8 @@ def compute_weekly_delta(
             dec_curr - dec_prev if dec_prev is not None and dec_curr is not None else None
         )
 
-        big_arf = arf_delta is not None and abs(arf_delta) >= arf_threshold
-        big_dec = dec_delta is not None and abs(dec_delta) >= decile_threshold
+        big_arf = arf_delta is not None and arf_delta != 0 and abs(arf_delta) >= arf_threshold
+        big_dec = dec_delta is not None and dec_delta != 0 and abs(dec_delta) >= decile_threshold
         if big_arf or big_dec:
             if arf_delta is not None and arf_delta != 0:
                 direction: Literal["up", "down", "flat"] = "up" if arf_delta > 0 else "down"
