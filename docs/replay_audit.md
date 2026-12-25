@@ -6,9 +6,12 @@ tool, not a portfolio backtest or a promise of future returns.
 
 ## Point-in-time rules
 
-- For each snapshot date, only revisions whose `fetched_at` date is on or
-  before the replay cutoff are visible. Legacy rows with no `fetched_at` remain
-  visible because their original publication time is unknown.
+- For each snapshot date, by default only revisions whose `fetched_at` date is
+  on or before the replay cutoff (`--as-of`) are visible (accommodating
+  next-day batch runs). Pass `--strict-pit` to restrict each `snapshot_date` to
+  revisions published on or before that `snapshot_date` itself, preventing
+  restatement lookahead in strict IC research. Legacy rows with no `fetched_at`
+  remain visible because their original publication time is unknown.
 - A re-run uses the latest **whole** revision visible by the cutoff; it never
   merges individual tickers from multiple revisions.
 - Forecast reruns are preserved in `forecast_revisions` and filtered by
@@ -37,7 +40,8 @@ arf-replay \
   --db data/arf.db \
   --output reports/replay \
   --horizons 30 90 365 \
-  --min-common 10
+  --min-common 10 \
+  --strict-pit
 ```
 
 The JSON report includes snapshot/revision counts, adjacent-date factor-rank

@@ -15,12 +15,13 @@ levels of authority; runtime code and tests are the final source of truth.
 
 Start here if you are catching up on the repository:
 
-1. [Architecture Review (2026-10-21)](./REVIEW_2026-10-21.md) — code-review findings and remaining governance risks.
-2. [ARF / AI-CIO Master Development Plan](./ARF_AI_CIO_DEVELOPMENT_PLAN.md) — roadmap and phase status.
-3. [ADR-0002: Native Fund Kernel Carve-Out](./ADR_0002_NATIVE_FUND_KERNEL_CARVEOUT.md) — current fund/backtest architecture.
-4. [AI-CIO Value Chain Financial Modeling](./AI_CIO_CONNECTING_THE_DOTS_FINANCIAL_MODELING.md) — current modeling intent.
-5. [ARF PRD](./ARF_PRD.md) — original POC specification and baseline methodology.
-6. [Architecture Review (2026-09-13)](./REVIEW_2026-09-13.md) — historical recommendations and known model limitations.
+1. [ARF 2.0 Product Vision & Commercial Positioning](./ARF_2.0_PRODUCT_VISION.md) — target customer, competitive moat, and 4-layer intelligence-desk business model (supersedes v1.0 whitepaper positioning).
+2. [Architecture Review (2026-10-21)](./REVIEW_2026-10-21.md) — code-review findings and remaining governance risks.
+3. [ARF / AI-CIO Master Development Plan](./ARF_AI_CIO_DEVELOPMENT_PLAN.md) — roadmap and phase status.
+4. [ADR-0002: Native Fund Kernel Carve-Out](./ADR_0002_NATIVE_FUND_KERNEL_CARVEOUT.md) — current fund/backtest architecture.
+5. [AI-CIO Value Chain Financial Modeling](./AI_CIO_CONNECTING_THE_DOTS_FINANCIAL_MODELING.md) — current modeling intent.
+6. [ARF PRD](./ARF_PRD.md) — original POC specification and baseline methodology.
+7. [Architecture Review (2026-09-13)](./REVIEW_2026-09-13.md) — historical recommendations and known model limitations.
 
 ## Architecture Decision Records
 
@@ -32,9 +33,12 @@ Start here if you are catching up on the repository:
 
 ## Product and engineering plans
 
+- [ARF 2.0 Product Vision & Commercial Positioning](./ARF_2.0_PRODUCT_VISION.md) —
+  **current commercial positioning**: Productized Intelligence Desk (SemiAnalysis +
+  Citrini playbook localized to APAC cross-border AI), ICP hierarchy, competitive
+  landscape, 4-layer monetization pyramid, and 90-day validation gates.
 - [ARF 2.0 New Year Sprint Plan](./ARF%202.0%20new%20year%20sprint.md) — paced 4-wave
-  execution plan (Waves 1A, 1B & 2 shipped & deployed on Cloud Run; Waves 3 & 4
-  upcoming for `networkx` causal value chain, `config/skills/`, and Q1 2027 memo pack).
+  execution plan (Waves 1A–4 & empirical loop merged; Cloud Run redeploy pending).
 - [ARF / AI-CIO Master Development Plan](./ARF_AI_CIO_DEVELOPMENT_PLAN.md) — active roadmap:
   Phase 1 is complete, Phase 2 is implemented with remaining governance hardening,
   and Phases 3–4 remain future work.
@@ -46,8 +50,8 @@ Start here if you are catching up on the repository:
   transmission, Leontief propagation, forecast modeling, and verification approaches.
 - [ARF PRD](./ARF_PRD.md) — historical POC v1 specification. Treat later ADRs and code
   reviews as changes to the baseline rather than extending this document silently.
-- [ARF Investor Whitepaper](./ARF_Investor_Whitepaper.md) — institutional product and
-  commercial concept.
+- [ARF Investor Whitepaper](./ARF_Investor_Whitepaper.md) — historical v1.0 SaaS-terminal
+  concept (positioning superseded by [ARF 2.0 Product Vision](./ARF_2.0_PRODUCT_VISION.md)).
 - [ARF China Data Plan](./ARF_CHINA_DATA_PLAN.md) — Lighthouse proxy and domestic batch
   ingestion architecture.
 

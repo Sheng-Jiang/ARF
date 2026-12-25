@@ -23,6 +23,7 @@ class ReplayConfig(BaseModel):
     horizons_days: tuple[int, ...] = (30, 90, 365)
     min_common_tickers: int = Field(default=10, ge=2)
     core_only: bool = True
+    strict_point_in_time: bool = False
 
 
 class FactorStabilityRow(BaseModel):
@@ -230,7 +231,8 @@ def compute_factor_stability(
     rows: list[FactorStabilityRow] = []
     previous: tuple[date, pd.DataFrame] | None = None
     for snapshot_date in point_in_time_snapshot_dates(conn, end):
-        frame = point_in_time_snapshot(conn, snapshot_date, end)
+        visibility_cutoff = snapshot_date if config.strict_point_in_time else end
+        frame = point_in_time_snapshot(conn, snapshot_date, visibility_cutoff)
         if frame.empty:
             continue
         frame = _comparable_cohorts(frame, config)
@@ -339,7 +341,8 @@ def compute_forward_performance(
 
     rows: list[ForwardPerformanceRow] = []
     for snapshot_date in point_in_time_snapshot_dates(conn, end):
-        frame = point_in_time_snapshot(conn, snapshot_date, end)
+        visibility_cutoff = snapshot_date if config.strict_point_in_time else end
+        frame = point_in_time_snapshot(conn, snapshot_date, visibility_cutoff)
         if frame.empty:
             continue
         frame = _comparable_cohorts(frame, config)
@@ -474,6 +477,14 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=Path("reports/replay"))
     parser.add_argument("--horizons", nargs="+", type=int, default=[30, 90, 365])
     parser.add_argument("--min-common", type=int, default=10)
+    parser.add_argument(
+        "--strict-pit",
+        action="store_true",
+        help=(
+            "Exclude snapshot revisions published after each snapshot_date "
+            "(prevents restatement lookahead)"
+        ),
+    )
     args = parser.parse_args()
 
     conn = init_db(args.db)
@@ -484,6 +495,7 @@ def main() -> None:
             ReplayConfig(
                 horizons_days=tuple(args.horizons),
                 min_common_tickers=args.min_common,
+                strict_point_in_time=args.strict_pit,
             ),
         )
         paths = write_replay_audit(audit, args.output)

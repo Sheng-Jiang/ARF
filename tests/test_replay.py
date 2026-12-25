@@ -380,3 +380,61 @@ def test_replay_rejects_cutoff_before_earliest_snapshot(conn):
 
     with pytest.raises(ValueError, match="earliest snapshot date is 2026-01-01"):
         resolve_replay_end(conn, date(2025, 12, 1))
+
+
+def test_replay_strict_pit_excludes_later_restatements(conn):
+    snapshot_date = date(2026, 1, 1)
+    # Revision 1 ranks NVDA below AMD; Revision 2 (fetched Mar 1) flips the rank.
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([
+            _snapshot("NVDA", snapshot_date, 20.0),
+            _snapshot("AMD", snapshot_date, 80.0),
+        ]),
+        snapshot_date,
+    )
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([
+            _snapshot("NVDA", snapshot_date, 80.0),
+            _snapshot("AMD", snapshot_date, 20.0),
+        ]),
+        snapshot_date,
+    )
+    conn.execute(
+        "UPDATE snapshot_revisions SET fetched_at = TIMESTAMP '2026-01-01 20:00:00'"
+        " WHERE revision = 1"
+    )
+    conn.execute(
+        "UPDATE snapshot_revisions SET fetched_at = TIMESTAMP '2026-03-01 20:00:00'"
+        " WHERE revision = 2"
+    )
+
+    # NVDA falls, AMD rises -> revision 1 yields IC = +1.0, revision 2 yields IC = -1.0.
+    upsert_daily_prices(
+        conn,
+        pd.DataFrame([
+            {"ticker": "NVDA", "date": snapshot_date, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 1000},
+            {"ticker": "AMD", "date": snapshot_date, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 1000},
+            {"ticker": "NVDA", "date": date(2026, 2, 1), "open": 80.0, "high": 81.0, "low": 79.0, "close": 80.0, "volume": 1000},
+            {"ticker": "AMD", "date": date(2026, 2, 1), "open": 120.0, "high": 121.0, "low": 119.0, "close": 120.0, "volume": 1000},
+        ]),
+    )
+
+    strict_rows = compute_forward_performance(
+        conn,
+        date(2026, 3, 31),
+        ReplayConfig(horizons_days=(30,), min_common_tickers=2, strict_point_in_time=True),
+        factors=("arf",),
+    )
+    default_rows = compute_forward_performance(
+        conn,
+        date(2026, 3, 31),
+        ReplayConfig(horizons_days=(30,), min_common_tickers=2, strict_point_in_time=False),
+        factors=("arf",),
+    )
+
+    assert len(strict_rows) == 1
+    assert strict_rows[0].information_coefficient == pytest.approx(1.0)
+    assert len(default_rows) == 1
+    assert default_rows[0].information_coefficient == pytest.approx(-1.0)

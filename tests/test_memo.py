@@ -12,6 +12,7 @@ from arf.memo import (
     WetLabScorecard,
     build_theme_cohort_table,
     build_three_pole_table,
+    build_vertical_scurve_table,
     export_memo_data_pack,
     load_skill_templates,
 )
@@ -199,3 +200,23 @@ def test_theme_table_explodes_multi_theme_companies(conn, tmp_path):
     )
 
     assert set(table["theme"]) == {"ai_biopharma", "private_watch"}
+
+
+def test_vertical_scurve_normalizes_fcf_to_usd(conn):
+    cn = _snapshot("CNTEST", "China")
+    cn["free_cash_flow"] = 7.2e9  # CNY 7.2B -> $1.0B USD
+    cn["financial_fx_usd"] = 7.2
+    cn["fx_rate_usd"] = 7.2
+
+    adr = _snapshot("TSM", "US")
+    adr["free_cash_flow"] = 64.0e9  # TWD 64B -> $2.0B USD (trading fx is USD)
+    adr["financial_fx_usd"] = 32.0
+    adr["fx_rate_usd"] = 1.0
+
+    upsert_snapshot(conn, pd.DataFrame([cn, adr]), date(2026, 12, 24))
+    table = build_vertical_scurve_table(conn, date(2026, 12, 24))
+
+    cn_row = table[table["leg"] == "China"].iloc[0]
+    us_row = table[table["leg"] == "US"].iloc[0]
+    assert cn_row["median_free_cash_flow_usd"] == pytest.approx(1.0e9)
+    assert us_row["median_free_cash_flow_usd"] == pytest.approx(2.0e9)

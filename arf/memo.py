@@ -254,7 +254,16 @@ def build_vertical_scurve_table(
             COUNT(*) AS company_count,
             ROUND(MEDIAN(arf), 6) AS median_arf,
             ROUND(MEDIAN(revenue_3yr_cagr), 6) AS median_revenue_3yr_cagr,
-            ROUND(MEDIAN(free_cash_flow), 6) AS median_free_cash_flow,
+            ROUND(
+                MEDIAN(
+                    free_cash_flow / CASE
+                        WHEN financial_fx_usd IS NOT NULL AND financial_fx_usd > 0 THEN financial_fx_usd
+                        WHEN fx_rate_usd IS NOT NULL AND fx_rate_usd > 0 THEN fx_rate_usd
+                        ELSE 1.0
+                    END
+                ),
+                6
+            ) AS median_free_cash_flow_usd,
             SUM(CASE WHEN froth_flag THEN 1 ELSE 0 END) AS froth_count,
             SUM(CASE WHEN solvency_stress_flag THEN 1 ELSE 0 END) AS s_flag_count
         FROM snapshots

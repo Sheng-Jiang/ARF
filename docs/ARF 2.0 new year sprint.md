@@ -1,7 +1,7 @@
 # ARF 2.0 New Year Sprint Plan
 
-- **Status:** Current plan — **Waves 1A, 1B & 2 shipped & deployed; Wave 3 implemented; thesis-gate hardening shipped; Wave 4 and empirical-loop implementation underway**
-- **Last updated:** 2026-12-24
+- **Status:** Current plan — **Waves 1A, 1B, 2, 3 & 4 + empirical loop merged to `main`; Cloud Run redeploy pending for PRs #32–#37 & 2026-12-25 review patches**
+- **Last updated:** 2026-12-25
 - **Anchor docs:**
   - [ADR-001: Code-First Ontology](./ADR-001-Next-Gen-Modeling-and-Lightweight-Ontology-for-Agents.md)
   - [ADR-0002: Native Fund Kernel Carve-Out](./ADR_0002_NATIVE_FUND_KERNEL_CARVEOUT.md)
@@ -32,9 +32,9 @@ This sprint translates the 2026 cross-repo architecture review (`ARCH-REVIEW-202
 | **Wave 1B** | 2026-12-23 | **Done** | PR #31 (`856b8f4`) | **Deterministic Eco-Mesh `S-Flag` engine & G3b gate:** Added solvency inputs to `arf/fetchers/{base,us,china}.py` and `_stock_data_to_dict` in `arf/run.py`; added 8 solvency columns + idempotent `_ADDED_COLUMNS` migration before `CREATE OR REPLACE VIEW snapshots` in `arf/db.py`; implemented `pd.NA`-safe 2-of-3 `S-Flag` in `arf/scoring.py`; wired `GateVerdict.BLOCKED_SOLVENCY` (G3b) and kill condition across `arf/agent/{schemas,tools,thesis,cio_loop}.py`. |
 | **Wave 2** | 2026-12-23 | **Done** | PR #31 (`856b8f4`) · Cloud Run | **v2.0 UI & Cloud Run rollout:** Side-by-side `★ Froth` & `⚠ S-Flag` badges (`webapp/ui.py`, `webapp/views/00_executive_overview.py`); `🌐 3-Pole Themes` tab (`webapp/views/01_valuation_leaderboard.py`, guarded with `UNIVERSE_PATH`); Eco-Mesh solvency stress presets (`webapp/views/10_cio_desk.py`). Live verification on 2026-12-23: pipeline `fff6836023fe40378aaf3a5b951bf44b` completed with 100 tickers OK / 0 failed; DuckDB migration and S-Flag columns were present. |
 | **Wave 3** | 2026-12-24 | **Implemented** | PR #32 (`eeca7bb`) | **Close ADR-001 Debt D1 — `networkx` causal value chain:** Added `config/value_chain.yaml` and `arf/value_chain.py` with an in-memory `networkx.DiGraph`, DAG/cycle validation, 5-layer causal shock propagation across US/China/EU nodes, and deterministic counterfactual simulation in the CIO Desk. |
-| **Hardening** | 2026-12-24 | **Done** | PR #34 (`1c4589f`) · PR #35 (`a3b57cd`) | **Fetcher and thesis hardening:** Deduplicated yfinance income-statement fetches, retried historical price fetches, normalized EV/Sales history by reporting currency, tightened 3-year CAGR/FCF handling, hardened G3 gates and malformed LLM output, persisted thesis-to-IDR links, and surfaced gate verdict badges in the Radar UI. |
-| **Wave 4** | 2027-01-13 – 2027-01-24 | **Implemented locally** | Pending review | **`config/skills/` templates & Q1 Flagship Memo data pack:** Strict templates and wet-lab scorecard, plus deterministic CSV/JSON/Markdown exporter for 3-pole tables, S-Flag/Froth matrix, themes, vertical S-curves, and value-chain data. |
-| **Empirical loop** | 2026-12-24 onward | **In progress** | Pending review | **Point-in-time replay and lead-lag harness:** `arf-replay` audits revision visibility, rank stability, and realized-return IC; `arf-lead-lag` compares sourced customer CapEx changes to point-in-time supplier EPS revisions. The lead-lag study intentionally requires a sourced event CSV and does not infer numeric CapEx from news text. |
+| **Hardening** | 2026-12-24 | **Done** | PR #33 (`cfee0a5`) · PR #34 (`1c4589f`) · PR #35 (`a3b57cd`) | **Schema, fetcher & thesis hardening:** Tightened `extra="forbid"` across `arf/fund/` and preserved `off_balance_sheet_stress: true` curation on `CRWV`/`NBIS`; deduplicated yfinance income-statement fetches, retried historical price fetches, normalized EV/Sales history by reporting currency, tightened 3-year CAGR/FCF handling; hardened G3 gates and malformed LLM output, persisted thesis-to-IDR links, and surfaced gate verdict badges in the Radar UI. |
+| **Wave 4** | 2026-12-24 | **Done** *(merged; pending Cloud Run deploy)* | PR #36 (`1537e45`) | **`config/skills/` templates & Q1 Flagship Memo data pack:** Strict templates and wet-lab scorecard, plus deterministic CSV/JSON/Markdown exporter (`arf-memo`) for 3-pole tables, S-Flag/Froth matrix, themes, vertical S-curves, and value-chain data. 2026-12-25 patch: USD-normalized `median_free_cash_flow_usd` across CNY/HKD/TWD/USD. |
+| **Empirical loop** | 2026-12-24 | **Done** *(merged; pending Cloud Run deploy)* | PR #36 (`1537e45`) · PR #37 (`5e72e84`) | **Point-in-time replay and lead-lag harness:** `arf-replay` audits revision visibility, rank stability, and realized-return IC; `arf-lead-lag` compares sourced customer CapEx changes to point-in-time supplier EPS revisions. 2026-12-25 patch: added `--strict-pit` mode (`fetched_at <= snapshot_date`) to prevent restatement lookahead. |
 
 ### Notes on Shipped Waves (1A, 1B & 2)
 
@@ -113,7 +113,8 @@ Small follow-ups identified during PR #31 review and deployment — knock these 
 | Date | Milestone | Exit Criterion |
 | :--- | :--- | :--- |
 | **2026-12-23** | PR #31 merged & ARF v2.0 deployed | `main` at `856b8f4`; `arf-webapp-00065-pdc` & `arf-pipeline` gen `34` live |
-| **2026-12-24** | Fetcher and thesis hardening merged | PR #34 (`1c4589f`) and PR #35 (`a3b57cd`) merged; 439 tests green; Ruff clean |
+| **2026-12-24** | Wave 3, hardening, Wave 4 & empirical loop merged | PRs #32–#37 merged (`5e72e84`); 464 tests green; Ruff clean |
+| **2026-12-25** | Review patches & ARF 2.0 Product Vision | USD-normalized memo FCF, `--strict-pit` replay, preset-aware 18m CIO Desk DAG; see [ARF 2.0 Product Vision](./ARF_2.0_PRODUCT_VISION.md) |
 | **2026-12-28** | First live v2.0 weekly snapshot verified | `gs://arf-data-ai-rf/arf.db` audited for solvency coverage & `S-Flag` sanity |
 | **2027-01-12** | Wave 3 shipped (`networkx` value chain) | ADR-001 Debt D1 closed; DAG & shock tests green |
 | **2027-01-24** | Wave 4 shipped (`config/skills/` + data pack) | Templates validated; Flagship Memo exporter reproducible from DuckDB |

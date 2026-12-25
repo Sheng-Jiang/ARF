@@ -417,10 +417,14 @@ with tab_barometer:
         ),
         expanded=False,
     ):
+        bottleneck_label = tr(
+            "HBM / EUV / CoWoS 物理瓶颈 (Bottleneck)",
+            "HBM / EUV / CoWoS Bottleneck",
+        )
         _eco_presets = {
             tr("基准中性 (Baseline Neutral)", "Baseline Neutral"): (0, 100),
             tr("L3 信用挤压 / 生态熊市 (Credit Squeeze)", "L3 Credit Squeeze (Eco-Mesh Bear)"): (-25, 100),
-            tr("HBM / EUV / CoWoS 物理瓶颈 (Bottleneck)", "HBM / EUV / CoWoS Bottleneck"): (15, 60),
+            bottleneck_label: (15, 60),
             tr("云巨头 CapEx 超级周期 (Supercycle)", "Hyperscaler CapEx Supercycle"): (35, 90),
         }
         preset_labels = list(_eco_presets)
@@ -491,12 +495,20 @@ with tab_barometer:
 
         from arf.value_chain import simulate_counterfactual
 
-        graph_source = "US:L3"
-        graph_magnitude = capex_shock / 100.0
+        if chosen_preset == bottleneck_label or (capex_shock == 0 and capacity_cap < 100):
+            graph_source = "EU:L2"
+            graph_direction = "downstream"
+            graph_magnitude = -(100 - capacity_cap) / 100.0
+        else:
+            graph_source = "US:L3"
+            graph_direction = "upstream"
+            graph_magnitude = capex_shock / 100.0
+        graph_horizon = 18
         graph_impacts = simulate_counterfactual(
             graph_source,
             graph_magnitude,
-            direction="upstream",
+            horizon_months=graph_horizon,
+            direction=graph_direction,
         )
         graph_rows = [
             {"month": month, "node": node, "impact": impact}
@@ -507,8 +519,11 @@ with tab_barometer:
         if graph_rows:
             st.caption(
                 tr(
-                    "🌐 网络因果图传导（确定性、只读）",
-                    "🌐 Network causal transmission (deterministic, read-only)",
+                    f"🌐 网络因果图传导（确定性、只读）· 源节点 `{graph_source}` · "
+                    f"方向 `{graph_direction}` · 冲击 `{graph_magnitude:+.0%}` · 视野 `{graph_horizon}m`",
+                    f"🌐 Network causal transmission (deterministic, read-only) · "
+                    f"source `{graph_source}` · direction `{graph_direction}` · "
+                    f"shock `{graph_magnitude:+.0%}` · horizon `{graph_horizon}m`",
                 )
             )
             st.dataframe(
