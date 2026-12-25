@@ -5,21 +5,27 @@ from __future__ import annotations
 import json
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 import duckdb
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from arf.alerts import compute_weekly_delta, render_weekly_briefing_markdown
+from arf.db import query_diligence_assessments, save_diligence_assessment
 from arf.diligence import (
     GO_THRESHOLD,
     NO_GO_THRESHOLD,
+    CriterionResult,
+    DiligenceAssessment,
     evaluate_scorecard,
     load_scorecards,
     render_diligence_memo_markdown,
 )
 from arf.memo import (
     _records,
+    build_flagged_names_table,
     build_froth_solvency_matrix,
     build_theme_cohort_table,
     build_three_pole_table,
@@ -27,13 +33,33 @@ from arf.memo import (
     build_vertical_scurve_table,
     render_memo_markdown,
 )
+from arf.memo_render import default_shock_scenarios, render_flagship_memo_html
 from arf.replay import ReplayConfig, run_replay_audit
+from arf.strategy.lead_lag import LeadLagConfig, compute_lead_lag_study, load_study_inputs
 from webapp import data
 from webapp.mobile import inject_mobile_css, show_plotly
-from webapp.ui import render_sidebar, tr
+from webapp.ui import get_current_lang, render_sidebar, tr
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILLS_DIR = _REPO_ROOT / "config" / "skills"
+VALUE_CHAIN_PATH = _REPO_ROOT / "config" / "value_chain.yaml"
+_ARCHIVE_SUMMARY_COLUMNS = [
+    "assessment_id",
+    "as_of_date",
+    "scorecard_id",
+    "target_name",
+    "ticker",
+    "weighted_score",
+    "verdict",
+    "created_at",
+]
+_LEAD_LAG_TEMPLATE_CSV = (
+    "customer_ticker,event_date,capex_change_pct,source,notes\n"
+    "MSFT,2026-01-29,0.25,TEMPLATE — replace with sourced events,"
+    "Example placeholder row only; replace with verified filing or transcript citation\n"
+    "META,2026-01-29,0.35,TEMPLATE — replace with sourced events,"
+    "Example placeholder row only; replace with verified filing or transcript citation\n"
+)
 
 st.set_page_config(
     page_title=tr("ARF — 智能投研台", "ARF — Intelligence Desk"),
@@ -53,10 +79,11 @@ st.caption(
     )
 )
 
-tab_memo, tab_dd, tab_pit = st.tabs([
+tab_memo, tab_dd, tab_pit, tab_ll = st.tabs([
     tr("📄 Q1 旗舰备忘录数据包", "📄 Q1 Flagship Memo Pack"),
     tr("🧪 尽调评分卡工坊", "🧪 Diligence Scorecard Studio"),
     tr("🔍 时点回放审计", "🔍 Point-in-Time Empirical Audit"),
+    tr("🔗 CapEx→EPS 领先滞后研究", "🔗 CapEx→EPS Lead-Lag Study"),
 ])
 
 
@@ -112,15 +139,99 @@ def _cached_replay_audit(
         cur.close()
 
 
+def _parse_json_field(raw: object, default: object) -> object:
+    try:
+        if raw is None or pd.isna(raw):
+            return default
+    except (TypeError, ValueError):
+        pass
+    if isinstance(raw, (dict, list)):
+        return raw
+    text = str(raw).strip()
+    if not text:
+        return default
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return default
+
+
+def _to_date_value(raw: object) -> date:
+    if isinstance(raw, pd.Timestamp):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
+    text = _fmt_text(raw)
+    if text != "—":
+        return date.fromisoformat(text[:10])
+    return date.today()
+
+
+def _reconstruct_assessment(row: pd.Series) -> DiligenceAssessment:
+    vetoes_raw = _parse_json_field(row.get("critical_vetoes_json"), [])
+    vetoes = [str(item) for item in vetoes_raw] if isinstance(vetoes_raw, list) else []
+
+    results_raw = _parse_json_field(row.get("results_json"), [])
+    results = (
+        [CriterionResult.model_validate(item) for item in results_raw if isinstance(item, dict)]
+        if isinstance(results_raw, list)
+        else []
+    )
+
+    quant_raw = _parse_json_field(row.get("quant_context_json"), {})
+    quant_context = dict(quant_raw) if isinstance(quant_raw, dict) else {}
+
+    ticker_raw = row.get("ticker")
+    ticker = (
+        str(ticker_raw).strip().upper()
+        if ticker_raw is not None and pd.notna(ticker_raw) and str(ticker_raw).strip()
+        else None
+    )
+    exec_raw = row.get("executive_summary")
+    exec_summary = str(exec_raw).strip() if exec_raw is not None and pd.notna(exec_raw) else ""
+    evaluator_raw = row.get("evaluator")
+    evaluator = (
+        str(evaluator_raw).strip()
+        if evaluator_raw is not None and pd.notna(evaluator_raw) and str(evaluator_raw).strip()
+        else "ARF 2.0 Intelligence Desk"
+    )
+    score_raw = row.get("weighted_score")
+    weighted_score = float(score_raw) if score_raw is not None and pd.notna(score_raw) else 0.0
+    verdict_raw = _fmt_text(row.get("verdict"))
+    verdict: Literal["GO", "CONDITIONAL", "NO_GO"] = (
+        verdict_raw if verdict_raw in ("GO", "CONDITIONAL", "NO_GO") else "NO_GO"
+    )
+
+    return DiligenceAssessment(
+        scorecard_id=str(row.get("scorecard_id") or ""),
+        scorecard_name=str(row.get("scorecard_name") or ""),
+        target_name=str(row.get("target_name") or ""),
+        ticker=ticker,
+        as_of_date=_to_date_value(row.get("as_of_date")),
+        evaluator=evaluator,
+        weighted_score=weighted_score,
+        verdict=verdict,
+        critical_vetoes=vetoes,
+        results=results,
+        quant_context=quant_context,
+        executive_summary=exec_summary,
+    )
+
+
 def _load_memo_tables(target_date: date) -> tuple[pd.DataFrame, ...]:
     cur = data.get_cursor()
     try:
+        try:
+            flagged_names = build_flagged_names_table(cur, target_date)
+        except duckdb.Error:
+            flagged_names = pd.DataFrame()
         return (
             build_three_pole_table(cur, target_date),
             build_froth_solvency_matrix(cur, target_date),
             build_theme_cohort_table(cur, target_date, data.UNIVERSE_PATH),
             build_vertical_scurve_table(cur, target_date),
             build_value_chain_table(cur, target_date),
+            flagged_names,
         )
     finally:
         cur.close()
@@ -138,7 +249,14 @@ with tab_memo:
             )
         )
         try:
-            three_pole, froth_solvency, themes, vertical_scurves, value_chain = _load_memo_tables(as_of)
+            (
+                three_pole,
+                froth_solvency,
+                themes,
+                vertical_scurves,
+                value_chain,
+                flagged_names,
+            ) = _load_memo_tables(as_of)
         except Exception as exc:  # noqa: BLE001 — keep UI resilient on partial/legacy DBs
             st.error(tr(f"加载备忘录数据包失败：{exc}", f"Failed to build memo pack: {exc}"))
             three_pole = pd.DataFrame()
@@ -146,6 +264,7 @@ with tab_memo:
             themes = pd.DataFrame()
             vertical_scurves = pd.DataFrame()
             value_chain = pd.DataFrame()
+            flagged_names = pd.DataFrame()
 
         total_companies = int(three_pole["company_count"].fillna(0).sum()) if not three_pole.empty else 0
         total_froth = int(three_pole["froth_count"].fillna(0).sum()) if not three_pole.empty else 0
@@ -199,7 +318,32 @@ with tab_memo:
             allow_nan=False,
         )
 
-        d1, d2 = st.columns(2)
+        is_en = get_current_lang() == "en"
+        memo_lang: Literal["en", "zh"] = "en" if is_en else "zh"
+
+        include_tearsheet = st.checkbox(
+            tr("包含 1 页咨询尽调服务说明 (Tear-Sheet)", "Include 1-Page Advisory Tear-Sheet"),
+            value=True,
+            key="memo_include_tearsheet",
+        )
+        try:
+            memo_html = render_flagship_memo_html(
+                as_of,
+                three_pole,
+                froth_solvency,
+                themes,
+                vertical_scurves,
+                value_chain,
+                flagged_names,
+                lang=memo_lang,
+                include_tearsheet=include_tearsheet,
+                shock_scenarios=default_shock_scenarios(VALUE_CHAIN_PATH),
+            )
+        except (ValueError, OSError) as exc:
+            st.error(tr(f"生成 HTML 简报失败：{exc}", f"Failed to render HTML briefing: {exc}"))
+            memo_html = ""
+
+        d1, d2, d3 = st.columns(3)
         with d1:
             st.download_button(
                 tr("⬇️ 下载备忘录数据包 (.md)", "⬇️ Download Memo Data Pack (.md)"),
@@ -207,6 +351,7 @@ with tab_memo:
                 file_name=f"arf_memo_{as_of.isoformat()}.md",
                 mime="text/markdown",
                 use_container_width=True,
+                key="memo_dl_md",
             )
         with d2:
             st.download_button(
@@ -215,6 +360,86 @@ with tab_memo:
                 file_name=f"arf_memo_{as_of.isoformat()}.json",
                 mime="application/json",
                 use_container_width=True,
+                key="memo_dl_json",
+            )
+        with d3:
+            st.download_button(
+                tr(
+                    "🖨️ 导出可打印执行简报 (.html)",
+                    "🖨️ Executive Briefing HTML (Print-to-PDF)",
+                ),
+                data=memo_html.encode("utf-8"),
+                file_name=f"arf_memo_{as_of.isoformat()}_{memo_lang}.html",
+                mime="text/html",
+                use_container_width=True,
+                disabled=not bool(memo_html),
+                key="memo_dl_html",
+            )
+
+        st.divider()
+        st.markdown(
+            tr(
+                "##### ⚡ 周度异动与标记迁移 (Weekly Movers & Flag Transitions)",
+                "##### ⚡ Weekly Movers & Flag Transitions",
+            )
+        )
+        weekly_delta = None
+        weekly_error: str | None = None
+        cur_delta = data.get_cursor()
+        try:
+            weekly_delta = compute_weekly_delta(cur_delta, as_of=as_of)
+        except (ValueError, duckdb.Error) as exc:
+            weekly_error = str(exc)
+        finally:
+            cur_delta.close()
+
+        if weekly_error is not None or weekly_delta is None:
+            st.info(
+                tr(
+                    f"暂无法生成周度异动差分：{weekly_error or '至少需要 2 个快照日期。'}",
+                    f"Weekly delta unavailable: {weekly_error or 'at least 2 snapshot dates are required.'}",
+                )
+            )
+        else:
+            st.caption(
+                tr(
+                    f"对比区间：{weekly_delta.previous_as_of_date.isoformat()} → {weekly_delta.as_of_date.isoformat()}（|ΔARF| ≥ {weekly_delta.min_arf_move:.1f} 或 |Δ分位| ≥ {weekly_delta.min_decile_move}）",
+                    f"Window: {weekly_delta.previous_as_of_date.isoformat()} → {weekly_delta.as_of_date.isoformat()} (|ΔARF| ≥ {weekly_delta.min_arf_move:.1f} or |ΔDecile| ≥ {weekly_delta.min_decile_move})",
+                )
+            )
+            w1, w2, w3, w4 = st.columns(4)
+            w1.metric(tr("S-Flag 新进入", "S-Flag Entered"), len(weekly_delta.solvency_entered))
+            w2.metric(tr("S-Flag 退出", "S-Flag Exited"), len(weekly_delta.solvency_exited))
+            w3.metric(tr("泡沫 新进入", "Froth Entered"), len(weekly_delta.froth_entered))
+            w4.metric(tr("泡沫 退出", "Froth Exited"), len(weekly_delta.froth_exited))
+
+            if weekly_delta.movers:
+                movers_df = pd.DataFrame([m.model_dump(mode="python") for m in weekly_delta.movers])
+                mover_cols = [
+                    c for c in (
+                        "ticker",
+                        "name",
+                        "leg",
+                        "cohort",
+                        "arf_prev",
+                        "arf_curr",
+                        "arf_delta",
+                        "decile_prev",
+                        "decile_curr",
+                        "direction",
+                    )
+                    if c in movers_df.columns
+                ]
+                st.dataframe(movers_df[mover_cols], use_container_width=True, hide_index=True)
+
+            briefing_md = render_weekly_briefing_markdown(weekly_delta, lang=memo_lang)
+            st.download_button(
+                tr("⬇️ 下载周度简报 (.md)", "⬇️ Download Weekly Briefing (.md)"),
+                data=briefing_md.encode("utf-8"),
+                file_name=f"weekly_briefing_{as_of.isoformat()}_{memo_lang}.md",
+                mime="text/markdown",
+                use_container_width=True,
+                key="weekly_briefing_dl_md",
             )
 
 
@@ -411,13 +636,124 @@ with tab_dd:
             safe_slug = "".join(
                 ch.lower() if ch.isalnum() else "_" for ch in target_name.strip()
             ).strip("_") or "target"
-            st.download_button(
-                tr("⬇️ 导出 Go/No-Go 尽调简报 (.md)", "⬇️ Download Go/No-Go Diligence Memo (.md)"),
-                data=dd_md.encode("utf-8"),
-                file_name=f"arf_dd_{assessment.scorecard_id}_{safe_slug}_{assessment.as_of_date.isoformat()}.md",
-                mime="text/markdown",
-                use_container_width=True,
+            b1, b2 = st.columns(2)
+            with b1:
+                st.download_button(
+                    tr("⬇️ 导出 Go/No-Go 尽调简报 (.md)", "⬇️ Download Go/No-Go Diligence Memo (.md)"),
+                    data=dd_md.encode("utf-8"),
+                    file_name=f"arf_dd_{assessment.scorecard_id}_{safe_slug}_{assessment.as_of_date.isoformat()}.md",
+                    mime="text/markdown",
+                    use_container_width=True,
+                    key="dd_dl_md",
+                )
+            with b2:
+                if st.button(
+                    tr("💾 保存评估至档案库", "💾 Save Assessment to Archive"),
+                    key="dd_save_archive",
+                    use_container_width=True,
+                ):
+                    try:
+                        assessment_id = save_diligence_assessment(data.get_conn(), assessment)
+                        persisted = data.persist_db_to_gcs()
+                        if persisted:
+                            st.success(
+                                tr(
+                                    f"已保存并同步至云端：{assessment_id}",
+                                    f"Saved and synced to cloud archive: {assessment_id}",
+                                )
+                            )
+                        else:
+                            st.success(
+                                tr(
+                                    f"已保存至本地档案库：{assessment_id}",
+                                    f"Saved to archive: {assessment_id}",
+                                )
+                            )
+                    except (duckdb.Error, ValueError) as exc:
+                        st.error(
+                            tr(
+                                f"保存评估失败：{exc}",
+                                f"Failed to save assessment: {exc}",
+                            )
+                        )
+
+    st.divider()
+    st.markdown(
+        tr(
+            "##### 📚 已归档尽调评估库 (Saved Diligence Archive)",
+            "##### 📚 Saved Diligence Archive",
+        )
+    )
+    filter_choices = [""] + sorted(scorecards.keys())
+    filter_scorecard_id = st.selectbox(
+        tr("按评分卡筛选", "Filter by Scorecard"),
+        filter_choices,
+        format_func=lambda cid: (
+            "All / 全部"
+            if not cid
+            else f"{scorecards[cid].name} ({cid})"
+        ),
+        key="dd_archive_filter_scorecard",
+    )
+    archive_df = pd.DataFrame()
+    cur_arch = data.get_cursor()
+    try:
+        archive_df = query_diligence_assessments(
+            cur_arch,
+            scorecard_id=filter_scorecard_id or None,
+            limit=50,
+        )
+    except duckdb.Error as exc:
+        st.warning(
+            tr(f"读取尽调档案库失败：{exc}", f"Could not load diligence archive: {exc}")
+        )
+    finally:
+        cur_arch.close()
+
+    if archive_df.empty:
+        st.info(
+            tr(
+                "当前筛选条件下暂无已归档的尽调评估记录。",
+                "No saved diligence assessments match the current filter.",
             )
+        )
+    else:
+        summary_cols = [c for c in _ARCHIVE_SUMMARY_COLUMNS if c in archive_df.columns]
+        st.dataframe(archive_df[summary_cols], use_container_width=True, hide_index=True)
+
+        archive_ids = archive_df["assessment_id"].dropna().astype(str).tolist()
+        selected_aid = st.selectbox(
+            tr("选择历史记录导出简报", "Select Archived Assessment to Export"),
+            archive_ids,
+            key="dd_archive_select_id",
+        )
+        selected_rows = archive_df[archive_df["assessment_id"].astype(str) == selected_aid]
+        if not selected_rows.empty:
+            try:
+                archived_assessment = _reconstruct_assessment(selected_rows.iloc[0])
+                archived_md = render_diligence_memo_markdown(archived_assessment)
+                aid_slug = "".join(
+                    ch.lower() if ch.isalnum() or ch in ("_", "-") else "_"
+                    for ch in selected_aid
+                ).strip("_") or "assessment"
+                st.download_button(
+                    tr(
+                        f"⬇️ 下载归档简报 ({selected_aid}.md)",
+                        f"⬇️ Download Archived Memo ({selected_aid}.md)",
+                    ),
+                    data=archived_md.encode("utf-8"),
+                    file_name=f"arf_dd_archive_{aid_slug}.md",
+                    mime="text/markdown",
+                    use_container_width=True,
+                    key="dd_archive_dl_md",
+                )
+            except (ValueError, TypeError) as exc:
+                st.error(
+                    tr(
+                        f"重建归档评估记录失败：{exc}",
+                        f"Failed to reconstruct archived assessment: {exc}",
+                    )
+                )
 
 
 # ── Tab 3: Point-in-Time Empirical Audit ──────────────────────────────────────
@@ -539,4 +875,222 @@ with tab_pit:
                     file_name=f"replay_audit_{audit_data['as_of_date']}.json",
                     mime="application/json",
                     use_container_width=True,
+                    key="pit_dl_json",
                 )
+
+
+# ── Tab 4: CapEx→EPS Lead-Lag Study ───────────────────────────────────────────
+with tab_ll:
+    st.subheader(
+        tr(
+            "客户 CapEx → 供应商一致预期 EPS 修正研究",
+            "Customer CapEx → Supplier Consensus EPS Revision Study",
+        )
+    )
+    st.caption(
+        tr(
+            "仅使用带可验证来源的历史 CapEx 变动事件 CSV，按同机构时点匹配（绝不伪造事件数据）。",
+            "Requires a sourced CSV of dated customer CapEx changes matched point-in-time by the same institution (no fabricated events).",
+        )
+    )
+
+    t1, t2 = st.columns([1.4, 2.6])
+    with t1:
+        st.download_button(
+            tr("⬇️ 下载示例 CSV 模板", "⬇️ Download Sample CSV Template"),
+            data=_LEAD_LAG_TEMPLATE_CSV.encode("utf-8"),
+            file_name="capex_events_template.csv",
+            mime="text/csv",
+            use_container_width=True,
+            key="ll_template_dl_csv",
+        )
+    with t2:
+        uploaded_events = st.file_uploader(
+            tr("上传带来源的 CapEx 事件 CSV", "Upload Sourced CapEx Events CSV"),
+            type=["csv"],
+            key="ll_events_upload",
+        )
+
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        min_lag_days = int(
+            st.number_input(
+                tr("最小滞后天数 (min_lag_days)", "Min Lag Days"),
+                min_value=1,
+                max_value=180,
+                value=30,
+                step=1,
+                key="ll_min_lag",
+            )
+        )
+    with c2:
+        max_lag_days = int(
+            st.number_input(
+                tr("最大滞后天数 (max_lag_days)", "Max Lag Days"),
+                min_value=1,
+                max_value=365,
+                value=60,
+                step=1,
+                key="ll_max_lag",
+            )
+        )
+    with c3:
+        min_rev_share = float(
+            st.number_input(
+                tr("最低营收占比 % (min_revenue_share_pct)", "Min Revenue Share %"),
+                min_value=0.0,
+                max_value=100.0,
+                value=0.0,
+                step=5.0,
+                key="ll_min_rev_share",
+            )
+        )
+    with c4:
+        min_samples = int(
+            st.number_input(
+                tr("最少样本量 (min_samples)", "Min Samples"),
+                min_value=2,
+                max_value=50,
+                value=5,
+                step=1,
+                key="ll_min_samples",
+            )
+        )
+
+    if uploaded_events is None:
+        st.info(
+            tr(
+                "时点方法论说明：上传包含 `customer_ticker,event_date,capex_change_pct,source,notes` 的 CSV 后，"
+                "系统仅选取事件日前最新同机构 EPS 预测与事件后 `[min_lag, max_lag]` 窗口内同机构最新预测计算修正幅度，"
+                "严格避免未来信息泄露。本平台不内置或伪造任何历史 CapEx 事件。",
+                "Point-in-time methodology: upload a CSV with `customer_ticker,event_date,capex_change_pct,source,notes`. "
+                "For each event, the engine compares each institution's latest pre-event supplier EPS estimate against "
+                "the same institution's latest estimate inside `[min_lag, max_lag]` days (censored at `as_of`). "
+                "No CapEx events are fabricated or pre-bundled.",
+            )
+        )
+    elif as_of is None:
+        st.info(
+            tr(
+                "当前数据库暂无快照日期，无法确定评估截止日 (`as_of`)。",
+                "No snapshot date available yet — run the pipeline before running the lead-lag study.",
+            )
+        )
+    else:
+        try:
+            events_df = pd.read_csv(uploaded_events)
+            study_config = LeadLagConfig(
+                min_lag_days=min_lag_days,
+                max_lag_days=max_lag_days,
+                min_revenue_share_pct=min_rev_share,
+                min_samples=min_samples,
+            )
+            cur_ll = data.get_cursor()
+            try:
+                links_df, reports_df = load_study_inputs(cur_ll, as_of)
+            finally:
+                cur_ll.close()
+            study = compute_lead_lag_study(
+                events_df,
+                links_df,
+                reports_df,
+                as_of,
+                study_config,
+            )
+        except (
+            ValueError,
+            KeyError,
+            duckdb.Error,
+            pd.errors.EmptyDataError,
+            pd.errors.ParserError,
+            UnicodeDecodeError,
+        ) as exc:
+            st.error(tr(f"运行领先滞后研究失败：{exc}", f"Failed to run lead-lag study: {exc}"))
+        else:
+            lk1, lk2, lk3, lk4 = st.columns(4)
+            lk1.metric(tr("有效观测数", "Observations"), study.observation_count)
+            lk2.metric(
+                tr("Spearman IC", "Spearman IC"),
+                f"{study.spearman_ic:.3f}" if study.spearman_ic is not None else "—",
+            )
+            lk3.metric(
+                tr("营收加权 IC", "Rev-Weighted IC"),
+                f"{study.revenue_share_weighted_ic:.3f}"
+                if study.revenue_share_weighted_ic is not None
+                else "—",
+            )
+            lk4.metric(
+                tr("平均供应商 EPS 修正 %", "Mean Supplier EPS Rev %"),
+                f"{study.mean_supplier_eps_revision_pct * 100:+.2f}%"
+                if study.mean_supplier_eps_revision_pct is not None
+                else "—",
+            )
+
+            if study.observations:
+                obs_df = pd.DataFrame([o.model_dump(mode="python") for o in study.observations])
+                rev_shares = pd.to_numeric(obs_df["revenue_share_pct"], errors="coerce").fillna(0.0)
+                max_share = float(rev_shares.max()) if not rev_shares.empty else 0.0
+                sizes = (
+                    (rev_shares / max_share) * 26.0 + 10.0
+                    if max_share > 0
+                    else [14.0] * len(obs_df)
+                )
+                hover_texts = [
+                    f"{row.customer_ticker} → {row.supplier_ticker}<br>"
+                    f"Event: {row.event_date}<br>"
+                    f"Rev Share: {row.revenue_share_pct:.1f}%<br>"
+                    f"Institutions: {row.institution_count}<br>"
+                    f"Source: {row.source}"
+                    for row in obs_df.itertuples(index=False)
+                ]
+                fig_ll = go.Figure(
+                    go.Scatter(
+                        x=obs_df["capex_change_pct"] * 100.0,
+                        y=obs_df["supplier_eps_revision_pct"] * 100.0,
+                        mode="markers",
+                        text=hover_texts,
+                        hovertemplate="%{text}<br>CapEx Δ: %{x:+.1f}%<br>EPS Rev: %{y:+.2f}%<extra></extra>",
+                        marker=dict(
+                            size=sizes,
+                            color="#0ea5e9",
+                            opacity=0.8,
+                            line=dict(color="#0369a1", width=1),
+                        ),
+                    )
+                )
+                fig_ll.update_layout(
+                    xaxis=dict(title=tr("客户 CapEx 变动 (%)", "Customer CapEx Change (%)")),
+                    yaxis=dict(
+                        title=tr(
+                            "供应商 EPS 一致预期修正 (%)",
+                            "Supplier EPS Revision (%)",
+                        )
+                    ),
+                    height=380,
+                    margin=dict(l=10, r=20, t=20, b=30),
+                )
+                show_plotly(fig_ll)
+                st.dataframe(obs_df, use_container_width=True, hide_index=True)
+            else:
+                st.info(
+                    tr(
+                        "在当前事件列表、滞后窗口与供应链映射下无匹配的同机构观测样本。",
+                        "No matched same-institution observations found for the uploaded events and lag window.",
+                    )
+                )
+
+            study_json = json.dumps(
+                study.model_dump(mode="json"),
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+                allow_nan=False,
+            )
+            st.download_button(
+                tr("⬇️ 下载领先滞后研究 (.json)", "⬇️ Download Lead-Lag JSON (.json)"),
+                data=study_json.encode("utf-8"),
+                file_name=f"lead_lag_{as_of.isoformat()}.json",
+                mime="application/json",
+                use_container_width=True,
+                key="ll_dl_json",
+            )
