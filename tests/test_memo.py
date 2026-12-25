@@ -58,10 +58,11 @@ def _snapshot(ticker: str, leg: str, theme: str = "") -> dict:
 
 def test_skill_templates_load_and_validate_strictly():
     templates = load_skill_templates(SKILLS_PATH)
-    assert len(templates) == 3
+    assert len(templates) == 4
     ids = {template.id for template in templates}
     assert ids == {
         "ai_biopharma_wetlab_diligence",
+        "wrapper_red_flag_audit",
         "flagship_memo_q1_2027",
         "risk_governance_gatekeeper",
     }
@@ -69,6 +70,7 @@ def test_skill_templates_load_and_validate_strictly():
         template
         for template in templates
         if isinstance(template, WetLabScorecard)
+        and template.id == "ai_biopharma_wetlab_diligence"
     )
     assert len(wetlab.criteria) == 10
     assert wetlab.total_weight == pytest.approx(1.0)

@@ -54,6 +54,7 @@ arf-run = "arf.run:main"
 arf-memo = "arf.memo:main"
 arf-replay = "arf.replay:main"
 arf-lead-lag = "arf.strategy.lead_lag:main"
+arf-mcp = "arf.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
