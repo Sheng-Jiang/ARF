@@ -1,7 +1,10 @@
 """Storage abstraction: DATA_SOURCE=local reads data/arf.db, DATA_SOURCE=gcs downloads from GCS."""
+import contextlib
 import logging
 import os
+import shutil
 import tempfile
+import threading
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -11,43 +14,71 @@ import streamlit as st
 
 log = logging.getLogger(__name__)
 
-DATA_SOURCE = os.getenv("DATA_SOURCE", "local")
-LOCAL_DB_PATH = Path(os.getenv("LOCAL_DB_PATH", "data/arf.db"))
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+DATA_SOURCE = os.getenv("DATA_SOURCE", "local").strip().lower()
+LOCAL_DB_PATH = Path(os.getenv("LOCAL_DB_PATH", str(_REPO_ROOT / "data" / "arf.db")))
 GCS_BUCKET = os.getenv("GCS_BUCKET", "")
 GCS_DB_OBJECT = os.getenv("GCS_DB_OBJECT", "arf.db")
 
 
 def _ensure_schema(path: Path) -> None:
-    """Apply ARF DB schema migrations (idempotent) before opening read-only."""
+    """Apply ARF DB schema migrations (idempotent) before opening."""
     from arf.db import init_db  # local import to avoid Streamlit reload churn
     conn = init_db(path)
     conn.close()
 
 
 _ACTIVE_DB_PATH: Path | None = None
+_CONN_TMP_DIRS: dict[int, Path] = {}
+_CONN_TMP_DIRS_LOCK = threading.Lock()
 # GCS generation of the object this instance downloaded from. Used as an
 # optimistic-concurrency guard: an upload only succeeds if nobody (the
 # pipeline job) has replaced the object since we read it.
 _DOWNLOADED_GENERATION: int | None = None
 
 
-@st.cache_resource(ttl=3600)
+def _release_cached_conn(conn: duckdb.DuckDBPyConnection | None = None) -> None:
+    """Close cached DuckDB handle and reclaim its Cloud Run /tmp tmpfs directory."""
+    if conn is None:
+        return
+    with _CONN_TMP_DIRS_LOCK:
+        tmp_dir = _CONN_TMP_DIRS.pop(id(conn), None)
+    with contextlib.suppress(Exception):
+        conn.close()
+    if tmp_dir is not None:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+@st.cache_resource(ttl=3600, on_release=_release_cached_conn)
 def _open_conn() -> duckdb.DuckDBPyConnection:
     global _ACTIVE_DB_PATH, _DOWNLOADED_GENERATION
     if DATA_SOURCE == "gcs":
         from google.cloud import storage  # type: ignore[import]
         client = storage.Client()
-        tmp_path = Path(tempfile.mkdtemp()) / "arf.db"
-        blob = client.bucket(GCS_BUCKET).blob(GCS_DB_OBJECT)
-        blob.reload()
-        _DOWNLOADED_GENERATION = int(blob.generation) if blob.generation else None
-        blob.download_to_filename(str(tmp_path))
-        _ensure_schema(tmp_path)
+        tmp_dir = Path(tempfile.mkdtemp())
+        try:
+            tmp_path = tmp_dir / "arf.db"
+            blob = client.bucket(GCS_BUCKET).blob(GCS_DB_OBJECT)
+            blob.reload()
+            _DOWNLOADED_GENERATION = int(blob.generation) if blob.generation else None
+            blob.download_to_filename(str(tmp_path))
+            _ensure_schema(tmp_path)
+            conn = duckdb.connect(str(tmp_path), read_only=False)
+        except Exception:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+        with _CONN_TMP_DIRS_LOCK:
+            _CONN_TMP_DIRS[id(conn)] = tmp_dir
         _ACTIVE_DB_PATH = tmp_path
-        return duckdb.connect(str(tmp_path), read_only=False)
+        return conn
     _ensure_schema(LOCAL_DB_PATH)
     _ACTIVE_DB_PATH = LOCAL_DB_PATH
     return duckdb.connect(str(LOCAL_DB_PATH), read_only=False)
+
+
+def get_cursor() -> duckdb.DuckDBPyConnection:
+    """Return a thread-safe per-call DuckDB cursor derived from the cached handle."""
+    return _open_conn().cursor()
 
 
 def get_db_path() -> Path:
@@ -214,13 +245,14 @@ def load_thermometer_series() -> pd.DataFrame:
 
 
 def refresh_data() -> None:
-    """Drop the cached connection so the next query re-reads the source.
+    """Drop the cached connection & data caches so the next query re-reads the source.
 
     In GCS mode the active path is a downloaded temp file; it must be cleared
     too, otherwise `get_db_path()` keeps handing out the stale download.
     """
     global _ACTIVE_DB_PATH, _DOWNLOADED_GENERATION
     _open_conn.clear()
+    st.cache_data.clear()
     _ACTIVE_DB_PATH = None
     _DOWNLOADED_GENERATION = None
 
@@ -359,6 +391,22 @@ def db_signature() -> str:
     return f"{row[0]}:{row[1]}"
 
 
+def replay_signature() -> str:
+    """Cache key covering both snapshots and daily_prices for replay audits."""
+    conn = _open_conn()
+    snap_row = conn.execute(
+        "SELECT MAX(as_of_date), COUNT(*) FROM snapshots"
+    ).fetchone()
+    try:
+        px_row = conn.execute(
+            "SELECT MAX(date), COUNT(*) FROM daily_prices"
+        ).fetchone()
+        px_sig = f"{px_row[0]}:{px_row[1]}"
+    except duckdb.CatalogException:
+        px_sig = "missing"
+    return f"{snap_row[0]}:{snap_row[1]}|{px_sig}"
+
+
 def load_runs(limit: int = 20) -> pd.DataFrame:
     return _open_conn().execute(
         "SELECT * FROM runs ORDER BY started_at DESC LIMIT ?", [limit]
@@ -400,28 +448,34 @@ def load_research_synthesis(as_of: date) -> pd.DataFrame:
 
 
 def list_value_chain_dates(limit: int = 2) -> list[date]:
-    rows = _open_conn().execute(
-        "SELECT DISTINCT as_of_date FROM value_chain_snapshot ORDER BY as_of_date DESC LIMIT ?",
-        [limit],
-    ).fetchall()
-    return [r[0] for r in rows]
+    try:
+        rows = _open_conn().execute(
+            "SELECT DISTINCT as_of_date FROM value_chain_snapshot ORDER BY as_of_date DESC LIMIT ?",
+            [limit],
+        ).fetchall()
+        return [r[0] for r in rows]
+    except duckdb.CatalogException:
+        return []
 
 
 def load_value_chain(as_of: date | None = None) -> pd.DataFrame:
     """Load the 双价值链 layer/leg snapshot for a date, or the latest one."""
-    if as_of is not None:
+    try:
+        if as_of is not None:
+            return _open_conn().execute(
+                "SELECT * FROM value_chain_snapshot WHERE as_of_date = ? ORDER BY leg, layer",
+                [as_of],
+            ).fetchdf()
         return _open_conn().execute(
-            "SELECT * FROM value_chain_snapshot WHERE as_of_date = ? ORDER BY leg, layer",
-            [as_of],
+            "SELECT * FROM value_chain_snapshot "
+            "WHERE as_of_date = (SELECT MAX(as_of_date) FROM value_chain_snapshot) "
+            "ORDER BY leg, layer"
         ).fetchdf()
-    return _open_conn().execute(
-        "SELECT * FROM value_chain_snapshot "
-        "WHERE as_of_date = (SELECT MAX(as_of_date) FROM value_chain_snapshot) "
-        "ORDER BY leg, layer"
-    ).fetchdf()
+    except duckdb.CatalogException:
+        return pd.DataFrame()
 
 
-UNIVERSE_PATH = Path(os.getenv("UNIVERSE_PATH", "config/universe.yaml"))
+UNIVERSE_PATH = Path(os.getenv("UNIVERSE_PATH", str(_REPO_ROOT / "config" / "universe.yaml")))
 
 _MEMBERSHIP_COLUMNS = [
     "pool_id", "ticker", "leg", "cohort", "listed_at", "added_at", "reason",
@@ -548,22 +602,40 @@ def load_forecast_history(as_of: date | None = None) -> pd.DataFrame:
     corrected forecast that was not available at the time.
     """
     conn = _open_conn()
-    if as_of is not None:
+    try:
+        if as_of is not None:
+            return conn.execute(
+                """
+                SELECT * FROM forecast_revisions
+                WHERE as_of_date <= ?
+                  AND (created_at IS NULL OR CAST(created_at AS DATE) <= ?)
+                ORDER BY as_of_date, ticker, horizon_days, model_version, revision
+                """,
+                [as_of, as_of],
+            ).fetchdf()
         return conn.execute(
             """
             SELECT * FROM forecast_revisions
-            WHERE as_of_date <= ?
-              AND (created_at IS NULL OR CAST(created_at AS DATE) <= ?)
             ORDER BY as_of_date, ticker, horizon_days, model_version, revision
-            """,
-            [as_of, as_of],
+            """
         ).fetchdf()
-    return conn.execute(
-        """
-        SELECT * FROM forecast_revisions
-        ORDER BY as_of_date, ticker, horizon_days, model_version, revision
-        """
-    ).fetchdf()
+    except duckdb.CatalogException:
+        try:
+            if as_of is not None:
+                return conn.execute(
+                    """
+                    SELECT * FROM forecasts
+                    WHERE as_of_date <= ?
+                      AND (created_at IS NULL OR CAST(created_at AS DATE) <= ?)
+                    ORDER BY as_of_date, ticker
+                    """,
+                    [as_of, as_of],
+                ).fetchdf()
+            return conn.execute(
+                "SELECT * FROM forecasts ORDER BY as_of_date, ticker"
+            ).fetchdf()
+        except duckdb.CatalogException:
+            return pd.DataFrame()
 
 
 def load_supply_chain_links(supplier_ticker: str | None = None) -> pd.DataFrame:

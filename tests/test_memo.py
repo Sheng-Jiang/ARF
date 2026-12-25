@@ -58,10 +58,11 @@ def _snapshot(ticker: str, leg: str, theme: str = "") -> dict:
 
 def test_skill_templates_load_and_validate_strictly():
     templates = load_skill_templates(SKILLS_PATH)
-    assert len(templates) == 3
+    assert len(templates) == 4
     ids = {template.id for template in templates}
     assert ids == {
         "ai_biopharma_wetlab_diligence",
+        "wrapper_red_flag_audit",
         "flagship_memo_q1_2027",
         "risk_governance_gatekeeper",
     }
@@ -69,6 +70,7 @@ def test_skill_templates_load_and_validate_strictly():
         template
         for template in templates
         if isinstance(template, WetLabScorecard)
+        and template.id == "ai_biopharma_wetlab_diligence"
     )
     assert len(wetlab.criteria) == 10
     assert wetlab.total_weight == pytest.approx(1.0)
@@ -220,3 +222,44 @@ def test_vertical_scurve_normalizes_fcf_to_usd(conn):
     us_row = table[table["leg"] == "US"].iloc[0]
     assert cn_row["median_free_cash_flow_usd"] == pytest.approx(1.0e9)
     assert us_row["median_free_cash_flow_usd"] == pytest.approx(2.0e9)
+
+
+def test_vertical_scurve_guards_nan_fx_and_non_usd_missing_fx(conn):
+    from arf.memo import _clean_scalar
+
+    assert _clean_scalar(float("inf")) is None
+    assert _clean_scalar(float("-inf")) is None
+    assert _clean_scalar(float("nan")) is None
+
+    good_cn = _snapshot("CN_GOOD", "China")
+    good_cn["free_cash_flow"] = 7.2e9
+    good_cn["currency"] = "CNY"
+    good_cn["financial_currency"] = "CNY"
+    good_cn["financial_fx_usd"] = 7.2
+    good_cn["fx_rate_usd"] = 7.2
+
+    nan_fx_cn = _snapshot("CN_NAN", "China")
+    nan_fx_cn["free_cash_flow"] = 5.0e9
+    nan_fx_cn["currency"] = "CNY"
+    nan_fx_cn["financial_currency"] = "CNY"
+    nan_fx_cn["financial_fx_usd"] = float("nan")
+    nan_fx_cn["fx_rate_usd"] = 7.2
+
+    # ADR trades in USD (fx_rate_usd=1.0) but reports in CNY with missing financial_fx_usd.
+    adr_missing = _snapshot("BABA_MISS", "China")
+    adr_missing["free_cash_flow"] = 72.0e9
+    adr_missing["currency"] = "USD"
+    adr_missing["financial_currency"] = "CNY"
+    adr_missing["financial_fx_usd"] = None
+    adr_missing["fx_rate_usd"] = 1.0
+
+    upsert_snapshot(conn, pd.DataFrame([good_cn, nan_fx_cn, adr_missing]), date(2026, 12, 24))
+    table = build_vertical_scurve_table(conn, date(2026, 12, 24))
+    cn_row = table[table["leg"] == "China"].iloc[0]
+
+    # CN_GOOD = $1.0B, CN_NAN falls back to fx_rate_usd=7.2 -> ~$0.694B,
+    # BABA_MISS is excluded (NULL) rather than misclassified as $72B USD.
+    expected = (1.0e9 + 5.0e9 / 7.2) / 2.0
+    assert cn_row["median_free_cash_flow_usd"] == pytest.approx(expected, rel=1e-5)
+    assert int(cn_row["froth_count"]) == 0
+    assert cn_row["froth_count"].dtype.kind in ("i", "u")

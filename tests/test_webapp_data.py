@@ -182,3 +182,57 @@ class TestForecastAndSupplyChainLoading:
 
         assert len(webapp_data.load_forecast_history()) == 3
 
+    def test_forecast_history_legacy_fallback_filters_future_created_at(self, wired):
+        """Legacy forecasts fallback must still hide rows created after as_of."""
+        wired.execute(_SCHEMA_FORECASTS)
+        wired.executemany(
+            """
+            INSERT INTO forecasts (
+                ticker, as_of_date, horizon_days, predicted_rev_growth,
+                model_version, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("NVDA", "2026-05-01", 90, 0.40, "v1.0", "2026-05-01 20:00:00"),
+                ("AMD", "2026-05-01", 90, 0.30, "v1.0", "2026-05-15 23:59:59"),
+                ("AVGO", "2026-05-01", 90, 0.28, "v1.0", "2026-05-16 00:00:00"),
+                ("MSFT", "2026-05-01", 90, 0.25, "v1.0", "2026-06-15 20:00:00"),
+                ("GOOGL", "2026-06-01", 90, 0.20, "v1.0", "2026-06-01 20:00:00"),
+            ],
+        )
+
+        history = webapp_data.load_forecast_history(date(2026, 5, 15))
+        assert set(history["ticker"]) == {"NVDA", "AMD"}
+
+
+class TestCachedConnTempDirRegistry:
+    def test_releasing_one_conn_preserves_other_conn_tmp_dir(self, tmp_path):
+        dir1 = tmp_path / "conn1_dir"
+        dir2 = tmp_path / "conn2_dir"
+        dir1.mkdir()
+        dir2.mkdir()
+        (dir1 / "arf.db").write_text("db1", encoding="utf-8")
+        (dir2 / "arf.db").write_text("db2", encoding="utf-8")
+
+        conn1 = duckdb.connect(":memory:")
+        conn2 = duckdb.connect(":memory:")
+        try:
+            with webapp_data._CONN_TMP_DIRS_LOCK:
+                webapp_data._CONN_TMP_DIRS[id(conn1)] = dir1
+                webapp_data._CONN_TMP_DIRS[id(conn2)] = dir2
+
+            webapp_data._release_cached_conn(conn1)
+
+            assert not dir1.exists()
+            assert dir2.exists()
+            assert (dir2 / "arf.db").read_text(encoding="utf-8") == "db2"
+            with webapp_data._CONN_TMP_DIRS_LOCK:
+                assert id(conn1) not in webapp_data._CONN_TMP_DIRS
+                assert webapp_data._CONN_TMP_DIRS[id(conn2)] == dir2
+        finally:
+            webapp_data._release_cached_conn(conn2)
+
+        assert not dir2.exists()
+        with webapp_data._CONN_TMP_DIRS_LOCK:
+            assert id(conn2) not in webapp_data._CONN_TMP_DIRS
+

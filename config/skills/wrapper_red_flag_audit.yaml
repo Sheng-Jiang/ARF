@@ -1,0 +1,48 @@
+id: wrapper_red_flag_audit
+name: 48-Hour Red-Flag Wrapper Audit
+category: diligence
+purpose: Rapid deterministic technical and commercial moat review separating defensible Layer 5 systems from thin LLM wrappers.
+version: "1.0"
+scoring_scale: "0-10"
+criteria:
+  - id: frontier_2x_survival
+    criterion: Frontier 2x capability survival
+    weight: 0.15
+    guidance: Does the product moat survive and compound if frontier base models double in capability next quarter?
+  - id: proprietary_data_flywheel
+    criterion: Proprietary data flywheel
+    weight: 0.14
+    guidance: Does usage capture non-public closed-loop domain/failure data that competitors cannot buy or scrape?
+  - id: outside_model_guardrails
+    criterion: Outside-model guardrails
+    weight: 0.12
+    guidance: Are policy checks, calculations, and citation lineage enforced deterministically outside the LLM?
+  - id: unit_economics_surplus
+    criterion: Unit economics and 3x surplus
+    weight: 0.12
+    guidance: Is there verifiable 3x customer economic surplus and healthy gross margin after GPU/token/API costs?
+  - id: eval_regression_discipline
+    criterion: Eval and regression discipline
+    weight: 0.10
+    guidance: Are golden-set evaluations and automated CI regression gates run before prompt or model changes?
+  - id: compliance_residency
+    criterion: Compliance and data residency
+    weight: 0.10
+    guidance: Are PIPL/PDPA/21 CFR Part 11 residency, IAM/RLS isolation, and zero-training guarantees enforced?
+  - id: workflow_lock_in
+    criterion: Workflow system-of-record lock-in
+    weight: 0.08
+    guidance: Does the product own stateful enterprise workflows or approvals rather than a replaceable chat sidebar?
+  - id: multi_model_portability
+    criterion: Multi-model portability
+    weight: 0.07
+    guidance: Can inference route across frontier and open-weight models without rewriting core product logic?
+  - id: distribution_pricing_power
+    criterion: Distribution and pricing power
+    weight: 0.06
+    guidance: Does pricing capture outcome or recurring enterprise value rather than fragile per-seat arbitrage?
+  - id: team_production_proof
+    criterion: Team and production proof
+    weight: 0.06
+    guidance: Are there live paying production deployments, latency/uptime evidence, and deep technical founders?
+

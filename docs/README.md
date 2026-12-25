@@ -38,7 +38,10 @@ Start here if you are catching up on the repository:
   Citrini playbook localized to APAC cross-border AI), ICP hierarchy, competitive
   landscape, 4-layer monetization pyramid, and 90-day validation gates.
 - [ARF 2.0 New Year Sprint Plan](./ARF%202.0%20new%20year%20sprint.md) — paced 4-wave
-  execution plan (Waves 1A–4 & empirical loop merged; Cloud Run redeploy pending).
+  execution plan (Waves 1A–4 & empirical loop merged; Christmas Day sprint adds
+  Intelligence Desk UI, 48-hr wrapper audit, shock simulator & `arf-mcp`).
+- [ARF 2.0 Read-Only MCP Server](./MCP_SERVER.md) — zero-dependency stdio MCP
+  endpoint exposing 6 deterministic read-only ARF 2.0 tools to Claude / Copilot.
 - [ARF / AI-CIO Master Development Plan](./ARF_AI_CIO_DEVELOPMENT_PLAN.md) — active roadmap:
   Phase 1 is complete, Phase 2 is implemented with remaining governance hardening,
   and Phases 3–4 remain future work.

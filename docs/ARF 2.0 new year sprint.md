@@ -115,6 +115,7 @@ Small follow-ups identified during PR #31 review and deployment — knock these 
 | **2026-12-23** | PR #31 merged & ARF v2.0 deployed | `main` at `856b8f4`; `arf-webapp-00065-pdc` & `arf-pipeline` gen `34` live |
 | **2026-12-24** | Wave 3, hardening, Wave 4 & empirical loop merged | PRs #32–#37 merged (`5e72e84`); 464 tests green; Ruff clean |
 | **2026-12-25** | Review patches & ARF 2.0 Product Vision | USD-normalized memo FCF, `--strict-pit` replay, preset-aware 18m CIO Desk DAG; see [ARF 2.0 Product Vision](./ARF_2.0_PRODUCT_VISION.md) |
+| **2026-12-25** | Christmas Day Intelligence Desk sprint | Added `wrapper_red_flag_audit.yaml`, `arf/diligence.py`, `webapp/views/11_intelligence_desk.py`, Dual Value Chain shock simulator, and zero-dep `arf-mcp` ([MCP docs](./MCP_SERVER.md)) |
 | **2026-12-28** | First live v2.0 weekly snapshot verified | `gs://arf-data-ai-rf/arf.db` audited for solvency coverage & `S-Flag` sanity |
 | **2027-01-12** | Wave 3 shipped (`networkx` value chain) | ADR-001 Debt D1 closed; DAG & shock tests green |
 | **2027-01-24** | Wave 4 shipped (`config/skills/` + data pack) | Templates validated; Flagship Memo exporter reproducible from DuckDB |

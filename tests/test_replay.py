@@ -438,3 +438,78 @@ def test_replay_strict_pit_excludes_later_restatements(conn):
     assert strict_rows[0].information_coefficient == pytest.approx(1.0)
     assert len(default_rows) == 1
     assert default_rows[0].information_coefficient == pytest.approx(-1.0)
+
+
+def test_replay_strict_pit_metadata_and_horizon_validation(conn):
+    d1 = date(2026, 1, 1)
+    d2 = date(2026, 2, 1)
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([_snapshot("NVDA", d1, 40.0), _snapshot("AMD", d1, 60.0)]),
+        d1,
+    )
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([_snapshot("NVDA", d1, 80.0), _snapshot("AMD", d1, 20.0)]),
+        d1,
+    )
+    # Backfilled snapshot fetched after d2.
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([_snapshot("NVDA", d2, 50.0), _snapshot("AMD", d2, 50.0)]),
+        d2,
+    )
+    conn.execute(
+        "UPDATE snapshot_revisions SET fetched_at = TIMESTAMP '2026-01-01 20:00:00' "
+        "WHERE as_of_date = '2026-01-01' AND revision = 1"
+    )
+    conn.execute(
+        "UPDATE snapshot_revisions SET fetched_at = TIMESTAMP '2026-03-01 20:00:00' "
+        "WHERE as_of_date = '2026-01-01' AND revision = 2"
+    )
+    conn.execute(
+        "UPDATE snapshot_revisions SET fetched_at = TIMESTAMP '2026-02-05 20:00:00' "
+        "WHERE as_of_date = '2026-02-01'"
+    )
+
+    strict_audit = run_replay_audit(
+        conn,
+        date(2026, 3, 31),
+        ReplayConfig(horizons_days=(30,), min_common_tickers=2, strict_point_in_time=True),
+    )
+    assert strict_audit.snapshot_count == 1
+    assert strict_audit.latest_snapshot_date == d1
+    assert strict_audit.revision_runs_checked == 1
+    assert strict_audit.snapshot_rows_checked == 2
+
+    with pytest.raises(ValueError, match=">= 1"):
+        ReplayConfig(horizons_days=(0, 30))
+
+
+def test_replay_stability_skips_empty_post_filter_cohort_without_breaking_chain(conn):
+    d1, d2, d3 = date(2026, 1, 1), date(2026, 2, 1), date(2026, 3, 1)
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([_snapshot("NVDA", d1, 30.0), _snapshot("AMD", d1, 70.0)]),
+        d1,
+    )
+    # Middle snapshot contains only Europe-ref (filtered out by core_only US/China).
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([_snapshot("ASML", d2, 50.0, leg="Europe-ref")]),
+        d2,
+    )
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([_snapshot("NVDA", d3, 35.0), _snapshot("AMD", d3, 65.0)]),
+        d3,
+    )
+    conn.execute("UPDATE snapshot_revisions SET fetched_at = CAST(as_of_date AS TIMESTAMP)")
+
+    audit = run_replay_audit(
+        conn,
+        date(2026, 3, 31),
+        ReplayConfig(horizons_days=(30,), min_common_tickers=2, core_only=True),
+    )
+    assert len(audit.stability) >= 1
+    assert all(row.from_date == d1 and row.to_date == d3 for row in audit.stability)
