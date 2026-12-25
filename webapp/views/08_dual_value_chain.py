@@ -127,8 +127,12 @@ def _names_from_constituents(constituents_json: str) -> str:
         items = json.loads(constituents_json) if constituents_json else []
     except (TypeError, ValueError):
         return ""
+    if not isinstance(items, list):
+        return ""
     parts = []
     for c in items:
+        if not isinstance(c, dict):
+            continue
         cap = c.get("market_cap_usd")
         cap_val = float(cap) if cap is not None and pd.notna(cap) else 0.0
         parts.append(f"{c.get('name', '—')} {_fmt_t(cap_val / 1e12)}")

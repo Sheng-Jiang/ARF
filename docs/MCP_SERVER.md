@@ -22,22 +22,24 @@ Inspired by the distribution lesson from **IDC Quanta** (see [ARF 2.0 Product Vi
 
 ## Client Configuration (Stdio)
 
+Replace `/path/to/ARF` with your local checkout path:
+
 ```json
 {
   "mcpServers": {
     "arf-intelligence-desk": {
-      "command": "/Users/sheng/Developer/ARF/.venv/bin/python",
+      "command": "/path/to/ARF/.venv/bin/python",
       "args": [
         "-m",
         "arf.mcp_server",
         "--db",
-        "/Users/sheng/Developer/ARF/data/arf.db",
+        "/path/to/ARF/data/arf.db",
         "--universe",
-        "/Users/sheng/Developer/ARF/config/universe.yaml",
+        "/path/to/ARF/config/universe.yaml",
         "--value-chain",
-        "/Users/sheng/Developer/ARF/config/value_chain.yaml",
+        "/path/to/ARF/config/value_chain.yaml",
         "--skills",
-        "/Users/sheng/Developer/ARF/config/skills"
+        "/path/to/ARF/config/skills"
       ]
     }
   }

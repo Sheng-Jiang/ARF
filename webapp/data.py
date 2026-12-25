@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import tempfile
+import threading
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -28,7 +29,8 @@ def _ensure_schema(path: Path) -> None:
 
 
 _ACTIVE_DB_PATH: Path | None = None
-_ACTIVE_TMP_DIR: Path | None = None
+_CONN_TMP_DIRS: dict[int, Path] = {}
+_CONN_TMP_DIRS_LOCK = threading.Lock()
 # GCS generation of the object this instance downloaded from. Used as an
 # optimistic-concurrency guard: an upload only succeeds if nobody (the
 # pipeline job) has replaced the object since we read it.
@@ -36,34 +38,39 @@ _DOWNLOADED_GENERATION: int | None = None
 
 
 def _release_cached_conn(conn: duckdb.DuckDBPyConnection | None = None) -> None:
-    """Close cached DuckDB handle and reclaim Cloud Run /tmp tmpfs directory."""
-    global _ACTIVE_TMP_DIR
-    if conn is not None:
-        with contextlib.suppress(Exception):
-            conn.close()
-    if _ACTIVE_TMP_DIR is not None:
-        shutil.rmtree(_ACTIVE_TMP_DIR, ignore_errors=True)
-        _ACTIVE_TMP_DIR = None
+    """Close cached DuckDB handle and reclaim its Cloud Run /tmp tmpfs directory."""
+    if conn is None:
+        return
+    with _CONN_TMP_DIRS_LOCK:
+        tmp_dir = _CONN_TMP_DIRS.pop(id(conn), None)
+    with contextlib.suppress(Exception):
+        conn.close()
+    if tmp_dir is not None:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 @st.cache_resource(ttl=3600, on_release=_release_cached_conn)
 def _open_conn() -> duckdb.DuckDBPyConnection:
-    global _ACTIVE_DB_PATH, _ACTIVE_TMP_DIR, _DOWNLOADED_GENERATION
+    global _ACTIVE_DB_PATH, _DOWNLOADED_GENERATION
     if DATA_SOURCE == "gcs":
         from google.cloud import storage  # type: ignore[import]
         client = storage.Client()
         tmp_dir = Path(tempfile.mkdtemp())
-        tmp_path = tmp_dir / "arf.db"
-        blob = client.bucket(GCS_BUCKET).blob(GCS_DB_OBJECT)
-        blob.reload()
-        _DOWNLOADED_GENERATION = int(blob.generation) if blob.generation else None
-        blob.download_to_filename(str(tmp_path))
-        _ensure_schema(tmp_path)
-        if _ACTIVE_TMP_DIR is not None and tmp_dir != _ACTIVE_TMP_DIR:
-            shutil.rmtree(_ACTIVE_TMP_DIR, ignore_errors=True)
-        _ACTIVE_TMP_DIR = tmp_dir
+        try:
+            tmp_path = tmp_dir / "arf.db"
+            blob = client.bucket(GCS_BUCKET).blob(GCS_DB_OBJECT)
+            blob.reload()
+            _DOWNLOADED_GENERATION = int(blob.generation) if blob.generation else None
+            blob.download_to_filename(str(tmp_path))
+            _ensure_schema(tmp_path)
+            conn = duckdb.connect(str(tmp_path), read_only=False)
+        except Exception:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+        with _CONN_TMP_DIRS_LOCK:
+            _CONN_TMP_DIRS[id(conn)] = tmp_dir
         _ACTIVE_DB_PATH = tmp_path
-        return duckdb.connect(str(tmp_path), read_only=False)
+        return conn
     _ensure_schema(LOCAL_DB_PATH)
     _ACTIVE_DB_PATH = LOCAL_DB_PATH
     return duckdb.connect(str(LOCAL_DB_PATH), read_only=False)
@@ -246,7 +253,6 @@ def refresh_data() -> None:
     global _ACTIVE_DB_PATH, _DOWNLOADED_GENERATION
     _open_conn.clear()
     st.cache_data.clear()
-    _release_cached_conn(None)
     _ACTIVE_DB_PATH = None
     _DOWNLOADED_GENERATION = None
 
@@ -385,6 +391,22 @@ def db_signature() -> str:
     return f"{row[0]}:{row[1]}"
 
 
+def replay_signature() -> str:
+    """Cache key covering both snapshots and daily_prices for replay audits."""
+    conn = _open_conn()
+    snap_row = conn.execute(
+        "SELECT MAX(as_of_date), COUNT(*) FROM snapshots"
+    ).fetchone()
+    try:
+        px_row = conn.execute(
+            "SELECT MAX(date), COUNT(*) FROM daily_prices"
+        ).fetchone()
+        px_sig = f"{px_row[0]}:{px_row[1]}"
+    except duckdb.CatalogException:
+        px_sig = "missing"
+    return f"{snap_row[0]}:{snap_row[1]}|{px_sig}"
+
+
 def load_runs(limit: int = 20) -> pd.DataFrame:
     return _open_conn().execute(
         "SELECT * FROM runs ORDER BY started_at DESC LIMIT ?", [limit]
@@ -432,7 +454,7 @@ def list_value_chain_dates(limit: int = 2) -> list[date]:
             [limit],
         ).fetchall()
         return [r[0] for r in rows]
-    except duckdb.Error:
+    except duckdb.CatalogException:
         return []
 
 
@@ -449,7 +471,7 @@ def load_value_chain(as_of: date | None = None) -> pd.DataFrame:
             "WHERE as_of_date = (SELECT MAX(as_of_date) FROM value_chain_snapshot) "
             "ORDER BY leg, layer"
         ).fetchdf()
-    except duckdb.Error:
+    except duckdb.CatalogException:
         return pd.DataFrame()
 
 
@@ -597,17 +619,22 @@ def load_forecast_history(as_of: date | None = None) -> pd.DataFrame:
             ORDER BY as_of_date, ticker, horizon_days, model_version, revision
             """
         ).fetchdf()
-    except duckdb.Error:
+    except duckdb.CatalogException:
         try:
             if as_of is not None:
                 return conn.execute(
-                    "SELECT * FROM forecasts WHERE as_of_date <= ? ORDER BY as_of_date, ticker",
-                    [as_of],
+                    """
+                    SELECT * FROM forecasts
+                    WHERE as_of_date <= ?
+                      AND (created_at IS NULL OR CAST(created_at AS DATE) <= ?)
+                    ORDER BY as_of_date, ticker
+                    """,
+                    [as_of, as_of],
                 ).fetchdf()
             return conn.execute(
                 "SELECT * FROM forecasts ORDER BY as_of_date, ticker"
             ).fetchdf()
-        except duckdb.Error:
+        except duckdb.CatalogException:
             return pd.DataFrame()
 
 

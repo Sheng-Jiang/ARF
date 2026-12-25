@@ -88,7 +88,7 @@ def _fmt_opt_float(value: object, fmt: str = ".2f") -> str:
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _cached_replay_audit(
-    _db_sig: tuple,
+    db_sig: str,
     as_of_iso: str,
     horizons: tuple[int, ...],
     min_common: int,
@@ -470,7 +470,7 @@ with tab_pit:
             audit_data: dict | None = None
             try:
                 audit_data = _cached_replay_audit(
-                    data.db_signature(),
+                    data.replay_signature(),
                     as_of.isoformat(),
                     tuple(sorted(horizons)),
                     min_common,

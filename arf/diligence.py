@@ -53,7 +53,7 @@ class DiligenceScorecard(BaseModel):
     purpose: str = Field(min_length=1)
     version: str = "1.0"
     scoring_scale: Literal["0-10"] = "0-10"
-    criteria: list[DiligenceCriterion] = Field(min_length=1)
+    criteria: list[DiligenceCriterion] = Field(min_length=10, max_length=10)
 
     @property
     def total_weight(self) -> float:

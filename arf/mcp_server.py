@@ -95,6 +95,14 @@ class GetArfSnapshotArgs(BaseModel):
     as_of_date: date | None = None
     limit: int = Field(default=20, ge=1, le=150)
 
+    @field_validator("ticker", "cohort", "theme", mode="before")
+    @classmethod
+    def _strip_blank_to_none(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped if stripped else None
+        return value
+
 
 class ScreenSolvencyAndFrothArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -350,14 +358,22 @@ class ARFMcPServer:
             avail = _available_columns(conn, "snapshots")
             select_sql = _select_snapshot_exprs(avail)
 
+            missing_cols: list[str] = []
             flag_clauses: list[str] = []
-            if args.include_froth and "froth_flag" in avail:
-                flag_clauses.append("COALESCE(froth_flag, FALSE) = TRUE")
-            if args.include_solvency and "solvency_stress_flag" in avail:
-                flag_clauses.append("COALESCE(solvency_stress_flag, FALSE) = TRUE")
-            if not flag_clauses:
+            if args.include_froth:
+                if "froth_flag" in avail:
+                    flag_clauses.append("COALESCE(froth_flag, FALSE) = TRUE")
+                else:
+                    missing_cols.append("froth_flag")
+            if args.include_solvency:
+                if "solvency_stress_flag" in avail:
+                    flag_clauses.append("COALESCE(solvency_stress_flag, FALSE) = TRUE")
+                else:
+                    missing_cols.append("solvency_stress_flag")
+            if missing_cols:
+                cols = ", ".join(missing_cols)
                 raise RuntimeError(
-                    "Requested flag columns are missing from the snapshots schema; "
+                    f"Requested flag column(s) missing from the snapshots schema: {cols}; "
                     "run arf.db.init_db() to migrate the database."
                 )
 

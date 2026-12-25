@@ -25,28 +25,63 @@ def test_load_scorecards_loads_both_ten_point_templates():
         assert card.total_weight == pytest.approx(1.0)
 
 
-def test_scorecard_forbids_extra_fields_and_bad_weights():
+def test_scorecard_forbids_extra_fields_and_bad_weights(tmp_path: Path):
+    import yaml
+
     with pytest.raises(ValidationError):
         DiligenceCriterion(id="a", criterion="A", weight=1.0, extra_field=True)  # type: ignore[call-arg]
 
+    bad_weights = [
+        DiligenceCriterion(id=f"c{i}", criterion=f"C{i}", weight=0.05) for i in range(10)
+    ]
     with pytest.raises(ValidationError, match="must sum to 1.0"):
         DiligenceScorecard(
             id="bad",
             name="Bad",
             purpose="Bad weights",
-            criteria=[DiligenceCriterion(id="a", criterion="A", weight=0.5)],
+            criteria=bad_weights,
         )
 
+    dup_criteria = [
+        DiligenceCriterion(id="a", criterion="A1", weight=0.1),
+        DiligenceCriterion(id="a", criterion="A2", weight=0.1),
+        *[
+            DiligenceCriterion(id=f"c{i}", criterion=f"C{i}", weight=0.1)
+            for i in range(8)
+        ],
+    ]
     with pytest.raises(ValidationError, match="duplicate criterion IDs"):
         DiligenceScorecard(
             id="dup",
             name="Dup",
             purpose="Duplicate IDs",
-            criteria=[
-                DiligenceCriterion(id="a", criterion="A1", weight=0.5),
-                DiligenceCriterion(id="a", criterion="A2", weight=0.5),
-            ],
+            criteria=dup_criteria,
         )
+
+    nine_criteria = [
+        {
+            "id": f"c{i}",
+            "criterion": f"C{i}",
+            "weight": 0.2 if i == 0 else 0.1,
+        }
+        for i in range(9)
+    ]
+    nine_payload = {
+        "id": "nine_point",
+        "name": "Nine Point",
+        "purpose": "Too few criteria",
+        "criteria": nine_criteria,
+    }
+    with pytest.raises(ValidationError):
+        DiligenceScorecard.model_validate(nine_payload)
+
+    skills_dir = tmp_path / "skills"
+    skills_dir.mkdir()
+    (skills_dir / "nine.yaml").write_text(
+        yaml.safe_dump(nine_payload), encoding="utf-8"
+    )
+    with pytest.raises(ValidationError):
+        load_scorecards(skills_dir)
 
 
 def test_evaluate_scorecard_verdicts_and_critical_veto_gates():

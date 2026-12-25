@@ -36,7 +36,7 @@ dev = [
     "ruff>=0.4",
 ]
 webapp = [
-    "streamlit>=1.36",
+    "streamlit>=1.53",
     "google-cloud-storage>=2.16",
     "google-cloud-run>=0.10",
     "google-genai>=0.3",

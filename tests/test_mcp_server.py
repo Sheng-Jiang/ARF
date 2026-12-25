@@ -256,3 +256,53 @@ def test_mcp_strict_jsonrpc_and_input_validation(server):
     )
     assert bad_node["isError"] is True
 
+
+def test_mcp_snapshot_treats_whitespace_filters_as_unfiltered(server):
+    res = _call_tool(
+        server,
+        "get_arf_snapshot",
+        {"ticker": "   ", "cohort": "   ", "theme": " "},
+    )
+    assert res["isError"] is False
+    data = json.loads(res["content"][0]["text"])
+    assert data["as_of_date"] == "2026-12-01"
+    assert data["count"] == 3
+    assert {row["ticker"] for row in data["rows"]} == {"NVDA", "CRWV", "2228.HK"}
+
+
+def test_mcp_screen_errors_when_requested_flag_column_missing(tmp_path):
+    import duckdb
+
+    db_path = tmp_path / "partial_flags.db"
+    conn = duckdb.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE snapshots (
+            ticker VARCHAR,
+            as_of_date DATE,
+            leg VARCHAR,
+            arf DOUBLE,
+            froth_flag BOOLEAN
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO snapshots VALUES ('CRWV', DATE '2026-12-01', 'US', 95.0, TRUE)"
+    )
+    conn.close()
+
+    server = ARFMcPServer(
+        db_path=db_path,
+        universe_path=REPO_ROOT / "config" / "universe.yaml",
+        value_chain_path=REPO_ROOT / "config" / "value_chain.yaml",
+        skills_dir=REPO_ROOT / "config" / "skills",
+    )
+    res = _call_tool(
+        server,
+        "screen_solvency_and_froth",
+        {"include_froth": True, "include_solvency": True},
+    )
+    assert res["isError"] is True
+    assert "solvency_stress_flag" in res["content"][0]["text"]
+    assert "arf.db.init_db()" in res["content"][0]["text"]
+

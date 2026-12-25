@@ -41,10 +41,7 @@ class SkillTemplate(BaseModel):
 WetLabCriterion = DiligenceCriterion
 
 
-class WetLabScorecard(DiligenceScorecard):
-    """Strict 10-criterion wet-lab diligence scorecard schema."""
-
-    criteria: list[DiligenceCriterion] = Field(min_length=10, max_length=10)
+WetLabScorecard = DiligenceScorecard
 
 
 def load_skill_templates(directory: Path) -> list[SkillTemplate | DiligenceScorecard]:
@@ -58,10 +55,7 @@ def load_skill_templates(directory: Path) -> list[SkillTemplate | DiligenceScore
         if not isinstance(raw, dict):
             raise ValueError(f"{path}: skill template must be a YAML mapping")
         if "criteria" in raw:
-            if raw.get("id") == "ai_biopharma_wetlab_diligence":
-                template: SkillTemplate | DiligenceScorecard = WetLabScorecard.model_validate(raw)
-            else:
-                template = DiligenceScorecard.model_validate(raw)
+            template: SkillTemplate | DiligenceScorecard = DiligenceScorecard.model_validate(raw)
         else:
             template = SkillTemplate.model_validate(raw)
         if template.id in seen_ids:
