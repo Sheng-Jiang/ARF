@@ -2,6 +2,7 @@
 from datetime import date
 
 import duckdb
+import pandas as pd
 import pytest
 
 from arf.db import (
@@ -9,7 +10,9 @@ from arf.db import (
     _SCHEMA_FORECASTS,
     _SCHEMA_POOL_CHANGES,
     _SCHEMA_POOL_MEMBERSHIP,
+    _SCHEMA_SNAPSHOTS,
     _SCHEMA_SUPPLY_CHAIN_LINKS,
+    _VIEW_SNAPSHOTS,
     upsert_forecasts,
     upsert_pool_membership,
     upsert_supply_chain_links,
@@ -235,4 +238,65 @@ class TestCachedConnTempDirRegistry:
         assert not dir2.exists()
         with webapp_data._CONN_TMP_DIRS_LOCK:
             assert id(conn2) not in webapp_data._CONN_TMP_DIRS
+
+
+class TestThermometerSeries:
+    def test_count_solvency_stress_handles_nulls_and_core_only(self, wired):
+        wired.execute(_SCHEMA_SNAPSHOTS)
+        wired.execute(_VIEW_SNAPSHOTS)
+
+        rows = [
+            # US 2026-07-01: 1 TRUE (core), 1 TRUE (NULL cohort -> core), 1 FALSE, 1 NULL, 1 newcomer TRUE (excluded)
+            ("ORCL", "2026-07-01", 1, "US", "core", 0.15, 10.0, 60.0, 1.0, False, True, 50.0, 0.02),
+            ("NVDA", "2026-07-01", 1, "US", None, 0.80, 20.0, 40.0, 2.0, False, True, 40.0, 0.01),
+            ("PLTR", "2026-07-01", 1, "US", "core", 0.05, 40.0, 95.0, 1.0, True, False, 90.0, 0.10),
+            ("MSFT", "2026-07-01", 1, "US", "core", 0.35, 12.0, 50.0, 3.0, False, pd.NA, 60.0, 0.03),
+            ("CRWV", "2026-07-01", 1, "US", "newcomer", -0.10, 30.0, 98.0, 1.0, True, True, 99.0, 0.15),
+            # China 2026-07-01: 1 FALSE, 1 NULL -> count_solvency_stress = 0
+            ("0700.HK", "2026-07-01", 1, "China", "core", 0.20, 6.0, 30.0, 5.0, False, False, 35.0, -0.02),
+            ("BABA", "2026-07-01", 1, "China", "core", 0.14, 2.5, 25.0, 6.0, False, None, 20.0, -0.05),
+            # US 2026-07-08: 0 TRUE, 1 NULL
+            ("ORCL", "2026-07-08", 1, "US", "core", 0.16, 9.5, 55.0, 2.0, False, None, 48.0, 0.01),
+        ]
+        # Convert pd.NA to None for DuckDB parameter binding.
+        bound = [tuple(None if pd.isna(v) else v for v in row) for row in rows]
+        wired.executemany(
+            """
+            INSERT INTO snapshot_revisions (
+                ticker, as_of_date, revision, leg, cohort, roe, ps_ratio,
+                arf, decile, froth_flag, solvency_stress_flag,
+                ev_sales_5yr_percentile, implied_growth_gap
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            bound,
+        )
+
+        series = webapp_data.load_thermometer_series()
+        assert list(series.columns) == [
+            "as_of_date",
+            "leg",
+            "count_arf_gte_90",
+            "count_froth",
+            "count_absolute_froth",
+            "count_solvency_stress",
+            "median_ev_sales_pct",
+            "median_growth_gap_pct",
+            "median_arf",
+            "total",
+        ]
+
+        us_w1 = series[(series["leg"] == "US") & (series["as_of_date"] == pd.Timestamp("2026-07-01"))].iloc[0]
+        assert int(us_w1["total"]) == 4  # newcomer excluded; NULL cohort treated as core
+        assert int(us_w1["count_solvency_stress"]) == 2
+        assert int(us_w1["count_froth"]) == 1
+        assert int(us_w1["count_absolute_froth"]) == 1
+        assert int(us_w1["count_arf_gte_90"]) == 1
+
+        cn_w1 = series[(series["leg"] == "China") & (series["as_of_date"] == pd.Timestamp("2026-07-01"))].iloc[0]
+        assert int(cn_w1["total"]) == 2
+        assert int(cn_w1["count_solvency_stress"]) == 0
+
+        us_w2 = series[(series["leg"] == "US") & (series["as_of_date"] == pd.Timestamp("2026-07-08"))].iloc[0]
+        assert int(us_w2["total"]) == 1
+        assert int(us_w2["count_solvency_stress"]) == 0
 

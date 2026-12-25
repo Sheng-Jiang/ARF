@@ -1,11 +1,16 @@
 import json
 import math
+import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import duckdb
 import pandas as pd
+
+if TYPE_CHECKING:
+    from arf.diligence import DiligenceAssessment
 
 _SCHEMA_SNAPSHOTS = """
 CREATE TABLE IF NOT EXISTS snapshot_revisions (
@@ -407,6 +412,42 @@ CREATE TABLE IF NOT EXISTS forecast_revisions (
 )
 """
 
+_SCHEMA_DILIGENCE_ASSESSMENTS = """
+CREATE TABLE IF NOT EXISTS diligence_assessments (
+    assessment_id        TEXT        PRIMARY KEY,
+    scorecard_id         TEXT        NOT NULL,
+    scorecard_name       TEXT        NOT NULL,
+    target_name          TEXT        NOT NULL,
+    ticker               TEXT,
+    as_of_date           DATE        NOT NULL,
+    evaluator            TEXT        NOT NULL,
+    weighted_score       DOUBLE      NOT NULL,
+    verdict              TEXT        NOT NULL,
+    critical_vetoes_json TEXT        NOT NULL,
+    results_json         TEXT        NOT NULL,
+    quant_context_json   TEXT        NOT NULL,
+    executive_summary    TEXT        NOT NULL,
+    created_at           TIMESTAMP   NOT NULL
+)
+"""
+
+_DILIGENCE_ASSESSMENT_COLUMNS = [
+    "assessment_id",
+    "scorecard_id",
+    "scorecard_name",
+    "target_name",
+    "ticker",
+    "as_of_date",
+    "evaluator",
+    "weighted_score",
+    "verdict",
+    "critical_vetoes_json",
+    "results_json",
+    "quant_context_json",
+    "executive_summary",
+    "created_at",
+]
+
 _FORECAST_COLUMNS = (
     "ticker, as_of_date, horizon_days, predicted_rev_growth, "
     "consensus_rev_growth, expected_beat_pct, eps_surprise_prob, "
@@ -439,6 +480,7 @@ def init_db(path: Path = Path("data/arf.db")) -> duckdb.DuckDBPyConnection:
     conn.execute(_SCHEMA_SUPPLY_CHAIN_LINKS)
     conn.execute(_SCHEMA_FORECASTS)
     conn.execute(_SCHEMA_FORECAST_REVISIONS)
+    conn.execute(_SCHEMA_DILIGENCE_ASSESSMENTS)
     _migrate_legacy_forecasts_to_revisions(conn)
     from arf.news.storage import init_news_table
     init_news_table(conn)
@@ -1946,6 +1988,111 @@ def query_latest_forecasts(
     ORDER BY expected_beat_pct DESC NULLS LAST
     """
     return conn.execute(query, params).fetchdf()
+
+
+# ── Diligence Assessments (append-only archive) ───────────────────────────────
+
+
+def save_diligence_assessment(
+    conn: duckdb.DuckDBPyConnection,
+    assessment: "DiligenceAssessment",
+    *,
+    assessment_id: str | None = None,
+    created_at: datetime | None = None,
+) -> str:
+    """Append a deterministic diligence assessment to ``diligence_assessments``."""
+    if assessment_id is None:
+        aid = f"dd_{assessment.scorecard_id}_{assessment.as_of_date.strftime('%Y%m%d')}_{uuid.uuid4().hex[:6]}"
+    else:
+        aid = assessment_id.strip()
+        if not aid:
+            raise ValueError("assessment_id must be non-empty when provided")
+
+    if created_at is None:
+        ts = datetime.now(UTC).replace(tzinfo=None)
+    elif created_at.tzinfo is not None:
+        ts = created_at.astimezone(UTC).replace(tzinfo=None)
+    else:
+        ts = created_at
+
+    ticker = (
+        assessment.ticker.strip().upper()
+        if assessment.ticker and assessment.ticker.strip()
+        else None
+    )
+    results_payload = [item.model_dump(mode="json") for item in assessment.results]
+    vetoes_payload = list(assessment.critical_vetoes)
+    quant_payload = dict(assessment.quant_context)
+
+    conn.execute(
+        f"""
+        INSERT INTO diligence_assessments ({', '.join(_DILIGENCE_ASSESSMENT_COLUMNS)})
+        VALUES ({', '.join('?' for _ in _DILIGENCE_ASSESSMENT_COLUMNS)})
+        """,
+        [
+            aid,
+            assessment.scorecard_id,
+            assessment.scorecard_name,
+            assessment.target_name,
+            ticker,
+            assessment.as_of_date,
+            assessment.evaluator,
+            float(assessment.weighted_score),
+            assessment.verdict,
+            _json_dumps_safe(vetoes_payload),
+            _json_dumps_safe(results_payload),
+            _json_dumps_safe(quant_payload),
+            assessment.executive_summary,
+            ts,
+        ],
+    )
+    conn.commit()
+    return aid
+
+
+def query_diligence_assessments(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    scorecard_id: str | None = None,
+    ticker: str | None = None,
+    verdict: str | None = None,
+    limit: int = 50,
+) -> pd.DataFrame:
+    """Query archived diligence assessments, newest first.
+
+    Returns an empty DataFrame with the canonical schema if the table does not
+    exist in a legacy read-only database.
+    """
+    row_limit = int(limit)
+    if row_limit < 0:
+        raise ValueError("limit must be >= 0")
+
+    clauses: list[str] = []
+    params: list[object] = []
+    if scorecard_id is not None and scorecard_id.strip():
+        clauses.append("scorecard_id = ?")
+        params.append(scorecard_id.strip())
+    if ticker is not None and ticker.strip():
+        clauses.append("UPPER(ticker) = ?")
+        params.append(ticker.strip().upper())
+    if verdict is not None and verdict.strip():
+        clauses.append("UPPER(verdict) = ?")
+        params.append(verdict.strip().upper())
+
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(row_limit)
+    try:
+        return conn.execute(
+            f"""
+            SELECT * FROM diligence_assessments
+            {where}
+            ORDER BY created_at DESC, assessment_id DESC
+            LIMIT ?
+            """,
+            params,
+        ).fetchdf()
+    except duckdb.CatalogException:
+        return pd.DataFrame(columns=_DILIGENCE_ASSESSMENT_COLUMNS)
 
 
 

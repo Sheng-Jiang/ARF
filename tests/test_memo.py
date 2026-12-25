@@ -132,6 +132,7 @@ def test_export_memo_pack_is_complete_sorted_and_nullable_safe(conn, tmp_path):
         "value_chain",
         "json",
         "markdown",
+        "html",
     }
 
     json_text = (tmp_path / "memo" / "arf_memo_2026-12-24.json").read_text()
@@ -143,10 +144,50 @@ def test_export_memo_pack_is_complete_sorted_and_nullable_safe(conn, tmp_path):
     assert "# Q1 2027 Flagship Memo Data Pack" in markdown
     assert "S-Flag vs. Froth Matrix" in markdown
 
+    html_path = Path(paths["html"])
+    assert html_path == tmp_path / "memo" / "arf_memo_2026-12-24_en.html"
+    assert html_path.exists()
+    html_text = html_path.read_text(encoding="utf-8")
+    assert "ARF 2.0 Quarterly Intelligence Briefing" in html_text
+    assert "AI Supply Chain, Solvency &amp; Vertical S-Curves" in html_text
+
     csv_text = (
         tmp_path / "memo" / "arf_memo_2026-12-24_three_pole.csv"
     ).read_text()
     assert "leg,cohort,company_count" in csv_text
+
+
+def test_export_memo_pack_no_html_and_zh_lang(conn, tmp_path):
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([_snapshot("NVDA", "US"), _snapshot("PLTR", "US")]),
+        date(2026, 12, 24),
+    )
+
+    paths_no_html = export_memo_data_pack(
+        conn,
+        tmp_path / "no_html",
+        date(2026, 12, 24),
+        UNIVERSE_PATH,
+        SKILLS_PATH,
+        emit_html=False,
+    )
+    assert "html" not in paths_no_html
+
+    paths_zh = export_memo_data_pack(
+        conn,
+        tmp_path / "zh",
+        date(2026, 12, 24),
+        UNIVERSE_PATH,
+        SKILLS_PATH,
+        lang="zh",
+        include_tearsheet=False,
+    )
+    zh_html_path = Path(paths_zh["html"])
+    assert zh_html_path.name == "arf_memo_2026-12-24_zh.html"
+    zh_html = zh_html_path.read_text(encoding="utf-8")
+    assert "ARF 2.0 季度研究简报" in zh_html
+    assert "advisory-tearsheet" not in zh_html
 
 
 def test_export_rejects_missing_as_of(conn, tmp_path):

@@ -9,7 +9,7 @@ Inspired by the distribution lesson from **IDC Quanta** (see [ARF 2.0 Product Vi
 - **ADR-001 schema validation:** every tool input uses Pydantic v2 `ConfigDict(extra="forbid")`.
 - **Deterministic outputs:** all numbers, flags, and shock propagations are computed in Python/SQL outside any LLM.
 
-## Tool Catalog (6 Read-Only Tools)
+## Tool Catalog (8 Read-Only Tools)
 
 | Tool | Purpose | Key Inputs |
 | :--- | :--- | :--- |
@@ -19,6 +19,8 @@ Inspired by the distribution lesson from **IDC Quanta** (see [ARF 2.0 Product Vi
 | `get_memo_pack_summary` | Q1 Flagship Memo tables (3-pole, Froth/S-Flag matrix, themes, USD-normalized S-curves) | `as_of_date` |
 | `get_replay_audit` | Point-in-time factor stability & forward realized-return IC audit | `as_of_date`, `horizons_days`, `min_common_tickers`, `core_only`, `strict_point_in_time` |
 | `list_diligence_scorecards` | Validated 10-point scorecards (`wrapper_red_flag_audit`, `ai_biopharma_wetlab_diligence`) | *(none)* |
+| `get_diligence_assessments` | Query the append-only diligence assessment archive with parsed vetoes, scores & context | `scorecard_id`, `ticker`, `verdict`, `limit` |
+| `get_weekly_delta` | Compute deterministic week-over-week `S-Flag`/Froth transitions, score movers & leg deltas | `as_of_date`, `previous_as_of_date`, `min_arf_move`, `min_decile_move` |
 
 ## Client Configuration (Stdio)
 

@@ -118,6 +118,8 @@ def test_mcp_protocol_lifecycle_and_errors(server):
         "get_memo_pack_summary",
         "get_replay_audit",
         "list_diligence_scorecards",
+        "get_diligence_assessments",
+        "get_weekly_delta",
     }
 
     bad_method = server.handle_message({"jsonrpc": "2.0", "id": 4, "method": "bogus/call"})
@@ -305,4 +307,97 @@ def test_mcp_screen_errors_when_requested_flag_column_missing(tmp_path):
     assert res["isError"] is True
     assert "solvency_stress_flag" in res["content"][0]["text"]
     assert "arf.db.init_db()" in res["content"][0]["text"]
+
+
+def test_mcp_diligence_assessments_and_weekly_delta(server):
+    from datetime import datetime
+
+    from arf.db import save_diligence_assessment
+    from arf.diligence import CriterionResult, DiligenceAssessment
+
+    conn = init_db(server.db_path)
+    save_diligence_assessment(
+        conn,
+        DiligenceAssessment(
+            scorecard_id="wrapper_red_flag_audit",
+            scorecard_name="48-Hour Red-Flag Wrapper Audit",
+            target_name="CoreWeave",
+            ticker="CRWV",
+            as_of_date=date(2026, 12, 1),
+            evaluator="ARF Desk",
+            weighted_score=4.2,
+            verdict="NO_GO",
+            critical_vetoes=["Unit Economics Fragility"],
+            results=[
+                CriterionResult(
+                    id="c1",
+                    criterion="Unit Economics Fragility",
+                    weight=0.15,
+                    score=2.0,
+                    weighted_contribution=0.3,
+                    is_critical_veto=True,
+                    note="Negative FCF",
+                )
+            ],
+            quant_context={"arf": 96.0, "solvency_stress_flag": True},
+            executive_summary="High leverage risk.",
+        ),
+        assessment_id="dd_test_crwv",
+        created_at=datetime(2026, 12, 1, 12, 0, 0),
+    )
+    conn.close()
+
+    # Tool #7: filtered & parsed JSON fields
+    res = _call_tool(
+        server,
+        "get_diligence_assessments",
+        {"ticker": "crwv", "scorecard_id": "   ", "verdict": "NO_GO"},
+    )
+    assert res["isError"] is False
+    data = json.loads(res["content"][0]["text"])
+    assert data["count"] == 1
+    item = data["assessments"][0]
+    assert item["assessment_id"] == "dd_test_crwv"
+    assert item["critical_vetoes"] == ["Unit Economics Fragility"]
+    assert item["results"][0]["is_critical_veto"] is True
+    assert item["quant_context"] == {"arf": 96.0, "solvency_stress_flag": True}
+    assert "results_json" not in item
+
+    # Extra field rejected
+    bad_dd = _call_tool(server, "get_diligence_assessments", {"bogus": 1})
+    assert bad_dd["isError"] is True
+
+    # Tool #8: get_weekly_delta
+    delta_res = _call_tool(
+        server,
+        "get_weekly_delta",
+        {"min_arf_move": 0.5, "min_decile_move": 2},
+    )
+    assert delta_res["isError"] is False
+    delta_data = json.loads(delta_res["content"][0]["text"])
+    assert delta_data["previous_as_of_date"] == "2026-11-01"
+    assert delta_data["as_of_date"] == "2026-12-01"
+    assert {m["ticker"] for m in delta_data["movers"]} == {"NVDA", "CRWV", "2228.HK"}
+
+    bad_delta = _call_tool(server, "get_weekly_delta", {"extra": True})
+    assert bad_delta["isError"] is True
+
+
+def test_mcp_diligence_assessments_legacy_missing_table(tmp_path):
+    import duckdb
+
+    db_path = tmp_path / "legacy_no_dd.db"
+    conn = duckdb.connect(str(db_path))
+    conn.execute("CREATE TABLE snapshots (ticker VARCHAR, as_of_date DATE, leg VARCHAR)")
+    conn.close()
+
+    server = ARFMcPServer(
+        db_path=db_path,
+        universe_path=REPO_ROOT / "config" / "universe.yaml",
+        value_chain_path=REPO_ROOT / "config" / "value_chain.yaml",
+        skills_dir=REPO_ROOT / "config" / "skills",
+    )
+    res = _call_tool(server, "get_diligence_assessments", {})
+    assert res["isError"] is False
+    assert json.loads(res["content"][0]["text"]) == {"assessments": [], "count": 0}
 
