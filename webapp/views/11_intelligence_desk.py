@@ -6,11 +6,18 @@ import json
 from datetime import date
 from pathlib import Path
 
+import duckdb
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from arf.diligence import evaluate_scorecard, load_scorecards, render_diligence_memo_markdown
+from arf.diligence import (
+    GO_THRESHOLD,
+    NO_GO_THRESHOLD,
+    evaluate_scorecard,
+    load_scorecards,
+    render_diligence_memo_markdown,
+)
 from arf.memo import (
     _records,
     build_froth_solvency_matrix,
@@ -21,23 +28,21 @@ from arf.memo import (
     render_memo_markdown,
 )
 from arf.replay import ReplayConfig, run_replay_audit
-from webapp.data import UNIVERSE_PATH, _open_conn
+from webapp import data
 from webapp.mobile import inject_mobile_css, show_plotly
 from webapp.ui import render_sidebar, tr
 
-SKILLS_DIR = Path("config/skills")
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+SKILLS_DIR = _REPO_ROOT / "config" / "skills"
 
 st.set_page_config(
     page_title=tr("ARF — 智能投研台", "ARF — Intelligence Desk"),
     page_icon="🏛️",
     layout="wide",
-    initial_sidebar_state="expanded",
 )
 inject_mobile_css()
 
 as_of = render_sidebar()
-if as_of is None:
-    st.stop()
 
 st.title(tr("🏛️ ARF 2.0 智能投研台与尽调工坊", "🏛️ ARF 2.0 Intelligence Desk & Diligence Studio"))
 st.caption(
@@ -47,8 +52,6 @@ st.caption(
         "Q1 Flagship Memo packs, 10-point diligence scorecards, and strict point-in-time replay audits.",
     )
 )
-
-conn = _open_conn()  # cached shared connection — never close it
 
 tab_memo, tab_dd, tab_pit = st.tabs([
     tr("📄 Q1 旗舰备忘录数据包", "📄 Q1 Flagship Memo Pack"),
@@ -64,6 +67,16 @@ def _is_true(value: object) -> bool:
         return False
 
 
+def _fmt_text(value: object) -> str:
+    try:
+        if value is None or pd.isna(value):
+            return "—"
+    except (TypeError, ValueError):
+        pass
+    text = str(value).strip()
+    return text if text and text.lower() != "nan" else "—"
+
+
 def _fmt_opt_float(value: object, fmt: str = ".2f") -> str:
     try:
         if value is None or pd.isna(value):
@@ -73,96 +86,136 @@ def _fmt_opt_float(value: object, fmt: str = ".2f") -> str:
         return "—"
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def _cached_replay_audit(
+    _db_sig: tuple,
+    as_of_iso: str,
+    horizons: tuple[int, ...],
+    min_common: int,
+    core_only: bool,
+    strict_pit: bool,
+) -> dict:
+    cur = data.get_cursor()
+    try:
+        audit = run_replay_audit(
+            cur,
+            date.fromisoformat(as_of_iso),
+            ReplayConfig(
+                horizons_days=horizons,
+                min_common_tickers=min_common,
+                core_only=core_only,
+                strict_point_in_time=strict_pit,
+            ),
+        )
+        return audit.model_dump(mode="json")
+    finally:
+        cur.close()
+
+
+def _load_memo_tables(target_date: date) -> tuple[pd.DataFrame, ...]:
+    cur = data.get_cursor()
+    try:
+        return (
+            build_three_pole_table(cur, target_date),
+            build_froth_solvency_matrix(cur, target_date),
+            build_theme_cohort_table(cur, target_date, data.UNIVERSE_PATH),
+            build_vertical_scurve_table(cur, target_date),
+            build_value_chain_table(cur, target_date),
+        )
+    finally:
+        cur.close()
+
+
 # ── Tab 1: Q1 Flagship Memo Pack ──────────────────────────────────────────────
 with tab_memo:
-    st.subheader(
-        tr(
-            f"旗舰备忘录数据包 · 快照日期 {as_of.isoformat()}",
-            f"Flagship Memo Data Pack · Snapshot {as_of.isoformat()}",
+    if as_of is None:
+        st.info(tr("当前数据库暂无快照，请先运行管线。", "No snapshot available yet — run the pipeline first."))
+    else:
+        st.subheader(
+            tr(
+                f"旗舰备忘录数据包 · 快照日期 {as_of.isoformat()}",
+                f"Flagship Memo Data Pack · Snapshot {as_of.isoformat()}",
+            )
         )
-    )
-    try:
-        three_pole = build_three_pole_table(conn, as_of)
-        froth_solvency = build_froth_solvency_matrix(conn, as_of)
-        themes = build_theme_cohort_table(conn, as_of, UNIVERSE_PATH)
-        vertical_scurves = build_vertical_scurve_table(conn, as_of)
-        value_chain = build_value_chain_table(conn, as_of)
-    except Exception as exc:  # noqa: BLE001 — keep UI resilient on partial/legacy DBs
-        st.error(tr(f"加载备忘录数据包失败：{exc}", f"Failed to build memo pack: {exc}"))
-        three_pole = pd.DataFrame()
-        froth_solvency = pd.DataFrame()
-        themes = pd.DataFrame()
-        vertical_scurves = pd.DataFrame()
-        value_chain = pd.DataFrame()
+        try:
+            three_pole, froth_solvency, themes, vertical_scurves, value_chain = _load_memo_tables(as_of)
+        except Exception as exc:  # noqa: BLE001 — keep UI resilient on partial/legacy DBs
+            st.error(tr(f"加载备忘录数据包失败：{exc}", f"Failed to build memo pack: {exc}"))
+            three_pole = pd.DataFrame()
+            froth_solvency = pd.DataFrame()
+            themes = pd.DataFrame()
+            vertical_scurves = pd.DataFrame()
+            value_chain = pd.DataFrame()
 
-    total_companies = int(three_pole["company_count"].sum()) if not three_pole.empty else 0
-    total_froth = int(three_pole["froth_count"].fillna(0).sum()) if not three_pole.empty else 0
-    total_sflag = int(three_pole["s_flag_count"].fillna(0).sum()) if not three_pole.empty else 0
-    theme_count = int(themes["theme"].nunique()) if not themes.empty else 0
+        total_companies = int(three_pole["company_count"].fillna(0).sum()) if not three_pole.empty else 0
+        total_froth = int(three_pole["froth_count"].fillna(0).sum()) if not three_pole.empty else 0
+        total_sflag = int(three_pole["s_flag_count"].fillna(0).sum()) if not three_pole.empty else 0
+        theme_count = int(themes["theme"].nunique()) if not themes.empty else 0
 
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric(tr("覆盖公司", "Companies Covered"), total_companies)
-    k2.metric(tr("★ 泡沫预警", "★ Froth Flagged"), total_froth)
-    k3.metric(tr("⚠ 偿付压力", "⚠ S-Flagged"), total_sflag)
-    k4.metric(tr("主题篮子数", "Active Themes"), theme_count)
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric(tr("覆盖公司", "Companies Covered"), total_companies)
+        k2.metric(tr("★ 泡沫预警", "★ Froth Flagged"), total_froth)
+        k3.metric(tr("⚠ 偿付压力", "⚠ S-Flagged"), total_sflag)
+        k4.metric(tr("主题篮子数", "Active Themes"), theme_count)
 
-    c1, c2 = st.columns(2)
-    with c1:
-        st.markdown(tr("##### 🌐 三极市场对比", "##### 🌐 3-Pole Comparison"))
-        st.dataframe(three_pole, use_container_width=True, hide_index=True)
-    with c2:
-        st.markdown(tr("##### ⚖️ 泡沫 vs 偿付压力矩阵", "##### ⚖️ Froth vs. S-Flag Matrix"))
-        st.dataframe(froth_solvency, use_container_width=True, hide_index=True)
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown(tr("##### 🌐 三极市场对比", "##### 🌐 3-Pole Comparison"))
+            st.dataframe(three_pole, use_container_width=True, hide_index=True)
+        with c2:
+            st.markdown(tr("##### ⚖️ 泡沫 vs 偿付压力矩阵", "##### ⚖️ Froth vs. S-Flag Matrix"))
+            st.dataframe(froth_solvency, use_container_width=True, hide_index=True)
 
-    st.markdown(tr("##### 🏷️ 主题观察篮子汇总", "##### 🏷️ Theme Cohort Summary"))
-    st.dataframe(themes, use_container_width=True, hide_index=True)
+        st.markdown(tr("##### 🏷️ 主题观察篮子汇总", "##### 🏷️ Theme Cohort Summary"))
+        st.dataframe(themes, use_container_width=True, hide_index=True)
 
-    st.markdown(
-        tr(
-            "##### 📈 五层垂直 S 曲线（自由现金流已换算为 USD）",
-            "##### 📈 Solvency & Vertical S-Curves (FCF Normalized to USD)",
+        st.markdown(
+            tr(
+                "##### 📈 五层垂直 S 曲线（自由现金流已换算为 USD）",
+                "##### 📈 Solvency & Vertical S-Curves (FCF Normalized to USD)",
+            )
         )
-    )
-    st.dataframe(vertical_scurves, use_container_width=True, hide_index=True)
+        st.dataframe(vertical_scurves, use_container_width=True, hide_index=True)
 
-    if not value_chain.empty:
-        st.markdown(tr("##### 🔗 价值链市值快照", "##### 🔗 Value-Chain Market-Cap Snapshot"))
-        st.dataframe(value_chain, use_container_width=True, hide_index=True)
+        if not value_chain.empty:
+            st.markdown(tr("##### 🔗 价值链市值快照", "##### 🔗 Value-Chain Market-Cap Snapshot"))
+            st.dataframe(value_chain, use_container_width=True, hide_index=True)
 
-    memo_md = render_memo_markdown(
-        as_of, three_pole, froth_solvency, themes, vertical_scurves, value_chain
-    )
-    memo_json = json.dumps(
-        {
-            "as_of_date": as_of.isoformat(),
-            "three_pole": _records(three_pole),
-            "froth_solvency": _records(froth_solvency),
-            "theme_cohorts": _records(themes),
-            "vertical_scurves": _records(vertical_scurves),
-            "value_chain": _records(value_chain),
-        },
-        ensure_ascii=False,
-        indent=2,
-        sort_keys=True,
-    )
-
-    d1, d2 = st.columns(2)
-    with d1:
-        st.download_button(
-            tr("⬇️ 下载备忘录数据包 (.md)", "⬇️ Download Memo Data Pack (.md)"),
-            data=memo_md.encode("utf-8"),
-            file_name=f"arf_memo_{as_of.isoformat()}.md",
-            mime="text/markdown",
-            use_container_width=True,
+        memo_md = render_memo_markdown(
+            as_of, three_pole, froth_solvency, themes, vertical_scurves, value_chain
         )
-    with d2:
-        st.download_button(
-            tr("⬇️ 下载结构化数据 (.json)", "⬇️ Download Structured JSON (.json)"),
-            data=memo_json.encode("utf-8"),
-            file_name=f"arf_memo_{as_of.isoformat()}.json",
-            mime="application/json",
-            use_container_width=True,
+        memo_json = json.dumps(
+            {
+                "as_of_date": as_of.isoformat(),
+                "three_pole": _records(three_pole),
+                "froth_solvency": _records(froth_solvency),
+                "theme_cohorts": _records(themes),
+                "vertical_scurves": _records(vertical_scurves),
+                "value_chain": _records(value_chain),
+            },
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+            allow_nan=False,
         )
+
+        d1, d2 = st.columns(2)
+        with d1:
+            st.download_button(
+                tr("⬇️ 下载备忘录数据包 (.md)", "⬇️ Download Memo Data Pack (.md)"),
+                data=memo_md.encode("utf-8"),
+                file_name=f"arf_memo_{as_of.isoformat()}.md",
+                mime="text/markdown",
+                use_container_width=True,
+            )
+        with d2:
+            st.download_button(
+                tr("⬇️ 下载结构化数据 (.json)", "⬇️ Download Structured JSON (.json)"),
+                data=memo_json.encode("utf-8"),
+                file_name=f"arf_memo_{as_of.isoformat()}.json",
+                mime="application/json",
+                use_container_width=True,
+            )
 
 
 # ── Tab 2: Diligence Scorecard Studio ─────────────────────────────────────────
@@ -190,19 +243,28 @@ with tab_dd:
         scorecard = scorecards[selected_id]
         st.caption(scorecard.purpose)
 
-        # Optional live snapshot ticker selector to attach quant context
-        snap_df = conn.execute(
-            """
-            SELECT ticker, name, leg, layer, arf, decile, froth_flag,
-                   solvency_stress_flag, roe, ps_ratio, net_debt_to_ebitda,
-                   interest_coverage
-            FROM snapshots
-            WHERE as_of_date = ?
-            ORDER BY ticker
-            """,
-            [as_of],
-        ).fetchdf()
-        ticker_choices = [""] + (snap_df["ticker"].dropna().astype(str).tolist() if not snap_df.empty else [])
+        snap_df = pd.DataFrame()
+        if as_of is not None:
+            cur = data.get_cursor()
+            try:
+                snap_df = cur.execute(
+                    """
+                    SELECT ticker, name, leg, layer, arf, decile, froth_flag,
+                           solvency_stress_flag, roe, ps_ratio, net_debt_to_ebitda,
+                           interest_coverage
+                    FROM snapshots
+                    WHERE as_of_date = ?
+                    ORDER BY ticker
+                    """,
+                    [as_of],
+                ).fetchdf()
+            except duckdb.Error as exc:
+                st.warning(tr(f"无法读取快照关联信息：{exc}", f"Could not load snapshot links: {exc}"))
+            finally:
+                cur.close()
+        ticker_choices = [""] + (
+            snap_df["ticker"].dropna().astype(str).tolist() if not snap_df.empty else []
+        )
 
         meta1, meta2, meta3 = st.columns([2, 1.5, 1.5])
         with meta1:
@@ -237,7 +299,7 @@ with tab_dd:
             if not match.empty:
                 r = match.iloc[0]
                 quant_context = {
-                    "Leg / Layer": f"{r.get('leg') or '—'} / {r.get('layer') or '—'}",
+                    "Leg / Layer": f"{_fmt_text(r.get('leg'))} / {_fmt_text(r.get('layer'))}",
                     "ARF Score": _fmt_opt_float(r.get("arf"), ".1f"),
                     "Decile": f"D{int(r['decile'])}" if pd.notna(r.get("decile")) else "—",
                     "Froth Flag": "YES" if _is_true(r.get("froth_flag")) else "NO",
@@ -247,8 +309,22 @@ with tab_dd:
                     "Net Debt / EBITDA": _fmt_opt_float(r.get("net_debt_to_ebitda"), ".2f"),
                     "Interest Coverage": _fmt_opt_float(r.get("interest_coverage"), ".2f"),
                 }
+                with st.expander(
+                    tr(f"已关联 {selected_ticker} 的 ARF 定量上下文", f"Linked ARF Quant Context: {selected_ticker}"),
+                    expanded=False,
+                ):
+                    st.dataframe(
+                        pd.DataFrame([{"Metric": k, "Value": str(v)} for k, v in quant_context.items()]),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
 
-        st.markdown(tr("##### 评分细则（权重合计 100%，高权重 ≤ 3.0 触发红灯否决）", "##### Criteria Scoring (Weights Sum to 100%; High-Weight ≤ 3.0 Triggers Critical Veto)"))
+        st.markdown(
+            tr(
+                "##### 评分细则（权重合计 100%，高权重 ≤ 3.0 触发红灯否决）",
+                "##### Criteria Scoring (Weights Sum to 100%; High-Weight ≤ 3.0 Triggers Critical Veto)",
+            )
+        )
 
         scores: dict[str, float] = {}
         notes: dict[str, str] = {}
@@ -273,7 +349,9 @@ with tab_dd:
                     label_visibility="collapsed",
                 )
 
-        if target_name.strip():
+        if not target_name.strip():
+            st.info(tr("请输入标的 / 公司名称以生成评估结论与简报。", "Enter a target company name to compute the verdict and memo."))
+        else:
             assessment = evaluate_scorecard(
                 scorecard,
                 target_name=target_name,
@@ -306,7 +384,9 @@ with tab_dd:
                 )
 
             chart_colors = [
-                "#EF4444" if r.score <= 3.0 else ("#F59E0B" if r.score < 7.0 else "#10B981")
+                "#EF4444"
+                if (r.is_critical_veto or r.score < NO_GO_THRESHOLD)
+                else ("#F59E0B" if r.score < GO_THRESHOLD else "#10B981")
                 for r in assessment.results
             ]
             fig = go.Figure(
@@ -348,117 +428,115 @@ with tab_pit:
             "Point-in-Time Empirical Audit (Factor Stability & Forward IC)",
         )
     )
-    p1, p2, p3, p4 = st.columns([1.2, 1.2, 1.3, 1.8])
-    with p1:
-        strict_pit = st.checkbox(
-            tr("严格时点 (--strict-pit)", "Strict PIT (--strict-pit)"),
-            value=True,
-            help=tr(
-                "仅使用 fetched_at ≤ snapshot_date 的修订版本，杜绝历史重跑导致的前视偏差。",
-                "Restrict each snapshot_date to revisions fetched on or before that date (zero restatement lookahead).",
-            ),
-            key="pit_strict",
-        )
-    with p2:
-        core_only = st.checkbox(
-            tr("仅核心池 (Core only)", "Core cohort only"),
-            value=True,
-            key="pit_core_only",
-        )
-    with p3:
-        min_common = st.slider(
-            tr("最少共同样本数", "Min common tickers"),
-            min_value=2,
-            max_value=20,
-            value=5,
-            key="pit_min_common",
-        )
-    with p4:
-        horizons = st.multiselect(
-            tr("前瞻收益窗口（自然日）", "Forward Horizons (calendar days)"),
-            options=[30, 90, 180, 365],
-            default=[30, 90, 365],
-            key="pit_horizons",
-        )
-
-    if not horizons:
-        st.info(tr("请至少选择一个前瞻窗口。", "Select at least one forward horizon."))
+    if as_of is None:
+        st.info(tr("当前数据库暂无快照，无法运行回放审计。", "No snapshot available yet — replay audit requires at least one snapshot."))
     else:
-        try:
-            audit = run_replay_audit(
-                conn,
-                as_of,
-                ReplayConfig(
-                    horizons_days=tuple(sorted(horizons)),
-                    min_common_tickers=min_common,
-                    core_only=core_only,
-                    strict_point_in_time=strict_pit,
+        p1, p2, p3, p4 = st.columns([1.2, 1.2, 1.3, 1.8])
+        with p1:
+            strict_pit = st.checkbox(
+                tr("严格时点 (--strict-pit)", "Strict PIT (--strict-pit)"),
+                value=True,
+                help=tr(
+                    "仅使用 fetched_at ≤ snapshot_date 的修订版本，杜绝历史重跑导致的前视偏差。",
+                    "Restrict each snapshot_date to revisions fetched on or before that date (zero restatement lookahead).",
                 ),
+                key="pit_strict",
             )
-        except ValueError as exc:
-            st.info(str(exc))
-            audit = None
-
-        if audit is not None:
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric(tr("可见快照数", "Visible Snapshots"), audit.snapshot_count)
-            m2.metric(tr("审计修订批次", "Revision Runs Checked"), audit.revision_runs_checked)
-            m3.metric(tr("审计行数", "Rows Checked"), audit.snapshot_rows_checked)
-            window_str = (
-                f"{audit.first_snapshot_date.isoformat()} → {audit.latest_snapshot_date.isoformat()}"
-                if audit.first_snapshot_date and audit.latest_snapshot_date
-                else "—"
+        with p2:
+            core_only = st.checkbox(
+                tr("仅核心池 (Core only)", "Core cohort only"),
+                value=True,
+                key="pit_core_only",
             )
-            m4.metric(tr("时间窗口", "Window"), window_str)
+        with p3:
+            min_common = st.slider(
+                tr("最少共同样本数", "Min common tickers"),
+                min_value=2,
+                max_value=20,
+                value=5,
+                key="pit_min_common",
+            )
+        with p4:
+            horizons = st.multiselect(
+                tr("前瞻收益窗口（自然日）", "Forward Horizons (calendar days)"),
+                options=[30, 90, 180, 365],
+                default=[30, 90, 365],
+                key="pit_horizons",
+            )
 
-            stab_df = pd.DataFrame([row.model_dump(mode="python") for row in audit.stability])
-            fwd_df = pd.DataFrame([row.model_dump(mode="python") for row in audit.forward_performance])
+        if not horizons:
+            st.info(tr("请至少选择一个前瞻窗口。", "Select at least one forward horizon."))
+        else:
+            audit_data: dict | None = None
+            try:
+                audit_data = _cached_replay_audit(
+                    data.db_signature(),
+                    as_of.isoformat(),
+                    tuple(sorted(horizons)),
+                    min_common,
+                    core_only,
+                    strict_pit,
+                )
+            except (ValueError, duckdb.Error) as exc:
+                st.info(str(exc))
 
-            st.markdown(tr("##### 因子秩相关性（相邻快照稳定性）", "##### Factor Rank Stability (Adjacent Snapshots)"))
-            if not stab_df.empty and stab_df["rank_correlation"].notna().any():
-                fig_stab = go.Figure()
-                for (leg, cohort, factor), grp in stab_df.groupby(["leg", "cohort", "factor"]):
-                    grp = grp.sort_values("to_date")
-                    fig_stab.add_trace(
-                        go.Scatter(
-                            x=grp["to_date"],
-                            y=grp["rank_correlation"],
-                            mode="lines+markers",
-                            name=f"{leg}/{cohort} · {factor}",
+            if audit_data is not None:
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric(tr("可见快照数", "Visible Snapshots"), audit_data["snapshot_count"])
+                m2.metric(tr("审计修订批次", "Revision Runs Checked"), audit_data["revision_runs_checked"])
+                m3.metric(tr("审计行数", "Rows Checked"), audit_data["snapshot_rows_checked"])
+                first_dt = audit_data.get("first_snapshot_date")
+                last_dt = audit_data.get("latest_snapshot_date")
+                window_str = f"{first_dt} → {last_dt}" if first_dt and last_dt else "—"
+                m4.metric(tr("时间窗口", "Window"), window_str)
+
+                stab_df = pd.DataFrame(audit_data["stability"])
+                fwd_df = pd.DataFrame(audit_data["forward_performance"])
+
+                st.markdown(tr("##### 因子秩相关性（相邻快照稳定性）", "##### Factor Rank Stability (Adjacent Snapshots)"))
+                if not stab_df.empty and stab_df["rank_correlation"].notna().any():
+                    fig_stab = go.Figure()
+                    for (leg, cohort, factor), grp in stab_df.groupby(["leg", "cohort", "factor"]):
+                        grp = grp.sort_values("to_date")
+                        fig_stab.add_trace(
+                            go.Scatter(
+                                x=grp["to_date"],
+                                y=grp["rank_correlation"],
+                                mode="lines+markers",
+                                name=f"{leg}/{cohort} · {factor}",
+                            )
+                        )
+                    fig_stab.update_layout(
+                        yaxis=dict(range=[-1.05, 1.05], title="Spearman ρ"),
+                        height=320,
+                        margin=dict(l=10, r=20, t=20, b=30),
+                    )
+                    show_plotly(fig_stab)
+                    st.dataframe(stab_df, use_container_width=True, hide_index=True)
+                else:
+                    st.info(
+                        tr(
+                            "当前过滤条件下无足够的相邻快照样本。",
+                            "Insufficient adjacent snapshot pairs under the current filters.",
                         )
                     )
-                fig_stab.update_layout(
-                    yaxis=dict(range=[-1.05, 1.05], title="Spearman ρ"),
-                    height=320,
-                    margin=dict(l=10, r=20, t=20, b=30),
-                )
-                show_plotly(fig_stab)
-                st.dataframe(stab_df, use_container_width=True, hide_index=True)
-            else:
-                st.info(
-                    tr(
-                        "当前过滤条件下无足够的相邻快照样本。",
-                        "Insufficient adjacent snapshot pairs under the current filters.",
+
+                st.markdown(tr("##### 前瞻收益秩 IC", "##### Forward Realized-Return Rank IC"))
+                if not fwd_df.empty:
+                    st.dataframe(fwd_df, use_container_width=True, hide_index=True)
+                else:
+                    st.info(
+                        tr(
+                            "当前截止日期下暂无满足窗口期的前瞻收益样本（系统严格剔除未来价格）。",
+                            "No matured forward-return horizons exist by this cutoff (future prices are strictly censored).",
+                        )
                     )
+
+                audit_json = json.dumps(audit_data, indent=2, sort_keys=True, allow_nan=False)
+                st.download_button(
+                    tr("⬇️ 下载审计报告 (.json)", "⬇️ Download Replay Audit JSON (.json)"),
+                    data=audit_json.encode("utf-8"),
+                    file_name=f"replay_audit_{audit_data['as_of_date']}.json",
+                    mime="application/json",
+                    use_container_width=True,
                 )
-
-            st.markdown(tr("##### 前瞻收益秩 IC", "##### Forward Realized-Return Rank IC"))
-            if not fwd_df.empty:
-                st.dataframe(fwd_df, use_container_width=True, hide_index=True)
-            else:
-                st.info(
-                    tr(
-                        "当前截止日期下暂无满足窗口期的前瞻收益样本（系统严格剔除未来价格）。",
-                        "No matured forward-return horizons exist by this cutoff (future prices are strictly censored).",
-                    )
-                )
-
-            audit_json = json.dumps(audit.model_dump(mode="json"), indent=2, sort_keys=True)
-            st.download_button(
-                tr("⬇️ 下载审计报告 (.json)", "⬇️ Download Replay Audit JSON (.json)"),
-                data=audit_json.encode("utf-8"),
-                file_name=f"replay_audit_{audit.as_of_date.isoformat()}.json",
-                mime="application/json",
-                use_container_width=True,
-            )
-

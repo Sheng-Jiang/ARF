@@ -11,15 +11,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
+import time
 from collections.abc import Callable
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal, TextIO
+from typing import Annotated, Any, Literal, Self, TextIO
 
 import duckdb
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from arf.config import load_universe
 from arf.diligence import load_scorecards
@@ -44,6 +47,12 @@ JSONRPC_INVALID_REQUEST = -32600
 JSONRPC_METHOD_NOT_FOUND = -32601
 JSONRPC_INVALID_PARAMS = -32602
 JSONRPC_INTERNAL_ERROR = -32603
+
+ValueChainNode = Literal[
+    "US:L1", "US:L2", "US:L3", "US:L4", "US:L5",
+    "China:L1", "China:L2", "China:L3", "China:L4", "China:L5",
+    "EU:L1", "EU:L2", "EU:L3", "EU:L4", "EU:L5",
+]
 
 _SNAPSHOT_COLUMNS = (
     "ticker",
@@ -70,6 +79,8 @@ _SNAPSHOT_COLUMNS = (
     "fx_rate_usd",
 )
 
+_LOCK_RETRY_DELAYS = (0.1, 0.25)
+
 
 # ── Strict Tool Input Schemas (ADR-001 extra="forbid") ────────────────────────
 
@@ -93,12 +104,20 @@ class ScreenSolvencyAndFrothArgs(BaseModel):
     include_froth: bool = True
     include_solvency: bool = True
 
+    @model_validator(mode="after")
+    def _require_at_least_one_flag(self) -> Self:
+        if not self.include_froth and not self.include_solvency:
+            raise ValueError("At least one of include_froth or include_solvency must be true")
+        return self
+
 
 class SimulateCausalShockArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    source: str = Field(min_length=1)
-    magnitude: float = Field(ge=-1.0, le=1.0)
+    source: ValueChainNode = Field(
+        description="Region-prefixed 5-layer node (e.g. 'EU:L2', 'US:L3', 'China:L2')."
+    )
+    magnitude: float = Field(ge=-1.0, le=1.0, allow_inf_nan=False)
     horizon_months: int = Field(default=18, ge=0, le=36)
     direction: Literal["downstream", "upstream"] = "downstream"
 
@@ -113,10 +132,19 @@ class GetReplayAuditArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     as_of_date: date | None = None
-    horizons_days: list[int] = Field(default_factory=lambda: [30, 90, 365], min_length=1)
+    horizons_days: list[Annotated[int, Field(ge=1, le=1825)]] = Field(
+        default_factory=lambda: [30, 90, 365],
+        min_length=1,
+        max_length=12,
+    )
     min_common_tickers: int = Field(default=5, ge=2, le=100)
     core_only: bool = True
     strict_point_in_time: bool = True
+
+    @field_validator("horizons_days")
+    @classmethod
+    def _dedupe_sort_horizons(cls, value: list[int]) -> list[int]:
+        return sorted(set(value))
 
 
 class ListDiligenceScorecardsArgs(BaseModel):
@@ -126,29 +154,65 @@ class ListDiligenceScorecardsArgs(BaseModel):
 def _open_readonly(db_path: Path) -> duckdb.DuckDBPyConnection:
     if not db_path.exists():
         raise FileNotFoundError(f"ARF DuckDB database not found at {db_path}")
-    return duckdb.connect(str(db_path), read_only=True)
+    last_exc: Exception | None = None
+    for attempt in range(len(_LOCK_RETRY_DELAYS) + 1):
+        try:
+            return duckdb.connect(str(db_path), read_only=True)
+        except duckdb.IOException as exc:
+            last_exc = exc
+            if attempt < len(_LOCK_RETRY_DELAYS):
+                time.sleep(_LOCK_RETRY_DELAYS[attempt])
+    raise RuntimeError(
+        f"Cannot open {db_path} read-only because another process holds a write lock "
+        "(stop the local Streamlit app or wait for the active pipeline run to finish): "
+        f"{last_exc}"
+    )
 
 
 def _available_columns(conn: duckdb.DuckDBPyConnection, table: str) -> set[str]:
-    return {row[0] for row in conn.execute(f"DESCRIBE {table}").fetchall()}
+    rows = conn.execute(
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema = 'main' AND table_name = ?",
+        [table],
+    ).fetchall()
+    return {row[0] for row in rows}
 
 
 def _select_snapshot_exprs(available: set[str]) -> str:
-    exprs = []
-    for col in _SNAPSHOT_COLUMNS:
-        if col in available:
-            exprs.append(col)
-        else:
-            exprs.append(f"NULL AS {col}")
-    return ", ".join(exprs)
+    return ", ".join(col if col in available else f"NULL AS {col}" for col in _SNAPSHOT_COLUMNS)
+
+
+def _sanitize_json(value: object) -> object:
+    """Recursively ensure RFC 8259 strict JSON compatibility (no NaN/Inf)."""
+    if value is None or value is pd.NA or value is pd.NaT:
+        return None
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json(item) for item in value]
+    cleaned = _clean_scalar(value)
+    if isinstance(cleaned, Decimal):
+        cleaned = float(cleaned)
+    if isinstance(cleaned, float):
+        if not math.isfinite(cleaned):
+            return None
+        return 0.0 if cleaned == 0.0 else cleaned
+    return cleaned
 
 
 def _json_dumps(payload: object) -> str:
-    return json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True, default=str)
+    return json.dumps(
+        _sanitize_json(payload),
+        ensure_ascii=False,
+        indent=2,
+        sort_keys=True,
+        allow_nan=False,
+        default=str,
+    )
 
 
 def _clean_rows(frame: pd.DataFrame) -> list[dict[str, object]]:
-    return [{k: _clean_scalar(v) for k, v in row.items()} for row in _records(frame)]
+    return [_sanitize_json(row) for row in _records(frame)]  # type: ignore[misc]
 
 
 def _theme_map(universe_path: Path) -> dict[str, list[str]]:
@@ -167,6 +231,10 @@ def _jsonrpc_error(req_id: object, code: int, message: str) -> dict[str, Any]:
         "id": req_id,
         "error": {"code": code, "message": message},
     }
+
+
+def _valid_request_id(req_id: object) -> bool:
+    return isinstance(req_id, (str, int)) and not isinstance(req_id, bool)
 
 
 class ARFMcPServer:
@@ -193,7 +261,7 @@ class ARFMcPServer:
             ),
             "screen_solvency_and_froth": (
                 "Screen the latest or requested ARF snapshot for deterministic Froth Flag "
-                "and 2-of-3 Eco-Mesh Solvency Stress Flag (S-Flag) triggers.",
+                "and 2-of-3 Eco-Mesh Solvency Stress Flag (S-Flag) triggers across US/China.",
                 ScreenSolvencyAndFrothArgs,
                 self._tool_screen_solvency_and_froth,
             ),
@@ -233,6 +301,9 @@ class ARFMcPServer:
             avail = _available_columns(conn, "snapshots")
             select_sql = _select_snapshot_exprs(avail)
 
+            if args.cohort and "cohort" not in avail and args.cohort.strip() != "core":
+                return {"as_of_date": resolved.isoformat(), "count": 0, "rows": []}
+
             clauses = ["as_of_date = ?"]
             params: list[object] = [resolved]
             if args.ticker:
@@ -263,10 +334,7 @@ class ARFMcPServer:
                 df = df[df["themes"].map(lambda ts: target_theme in ts)]
             df = df.head(args.limit)
 
-        rows = []
-        for row in _clean_rows(df):
-            # Preserve theme list cleanly (_clean_scalar keeps lists intact).
-            rows.append(row)
+        rows = _clean_rows(df)
         return {
             "as_of_date": resolved.isoformat(),
             "count": len(rows),
@@ -288,13 +356,18 @@ class ARFMcPServer:
             if args.include_solvency and "solvency_stress_flag" in avail:
                 flag_clauses.append("COALESCE(solvency_stress_flag, FALSE) = TRUE")
             if not flag_clauses:
-                return {"as_of_date": resolved.isoformat(), "count": 0, "flagged": []}
+                raise RuntimeError(
+                    "Requested flag columns are missing from the snapshots schema; "
+                    "run arf.db.init_db() to migrate the database."
+                )
 
             clauses = ["as_of_date = ?", f"({' OR '.join(flag_clauses)})"]
             params: list[object] = [resolved]
             if args.leg:
                 clauses.append("leg = ?")
                 params.append(args.leg)
+            else:
+                clauses.append("leg IN ('US', 'China')")
 
             df = conn.execute(
                 f"SELECT {select_sql} FROM snapshots WHERE {' AND '.join(clauses)} "
@@ -371,7 +444,7 @@ class ARFMcPServer:
             )
         finally:
             conn.close()
-        return audit.model_dump(mode="json")
+        return _sanitize_json(audit.model_dump(mode="json"))  # type: ignore[return-value]
 
     def _tool_list_diligence_scorecards(
         self, _args: ListDiligenceScorecardsArgs
@@ -400,12 +473,20 @@ class ARFMcPServer:
             return _jsonrpc_error(req_id, JSONRPC_INVALID_REQUEST, "Invalid JSON-RPC 2.0 request")
 
         method = message.get("method")
-        req_id = message.get("id")
-        params = message.get("params") or {}
+        if not isinstance(method, str) or not method:
+            req_id = message.get("id")
+            return _jsonrpc_error(req_id, JSONRPC_INVALID_REQUEST, "Invalid or missing method")
 
-        # Notifications carry no id and expect no reply.
-        if req_id is None and isinstance(method, str) and method.startswith("notifications/"):
+        # Notifications omit `id` entirely and must never receive a response.
+        if "id" not in message:
             return None
+
+        req_id = message.get("id")
+        if not _valid_request_id(req_id):
+            return _jsonrpc_error(None, JSONRPC_INVALID_REQUEST, "Request id must be a string or integer")
+
+        raw_params = message.get("params")
+        params = {} if raw_params is None else raw_params
 
         if method == "initialize":
             return {
@@ -478,11 +559,13 @@ class ARFMcPServer:
 
     def serve_stdio(
         self,
-        stdin: TextIO = sys.stdin,
-        stdout: TextIO = sys.stdout,
+        stdin: TextIO | None = None,
+        stdout: TextIO | None = None,
     ) -> None:
         """Serve newline-delimited JSON-RPC 2.0 requests until EOF."""
-        for line in stdin:
+        in_stream = sys.stdin if stdin is None else stdin
+        out_stream = sys.stdout if stdout is None else stdout
+        for line in in_stream:
             text = line.strip()
             if not text:
                 continue
@@ -495,8 +578,10 @@ class ARFMcPServer:
             else:
                 response = self.handle_message(msg)
             if response is not None:
-                stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
-                stdout.flush()
+                out_stream.write(
+                    json.dumps(_sanitize_json(response), ensure_ascii=False, allow_nan=False) + "\n"
+                )
+                out_stream.flush()
 
 
 def main() -> None:
@@ -509,15 +594,18 @@ def main() -> None:
     parser.add_argument("--skills", type=Path, default=Path("config/skills"))
     args = parser.parse_args()
 
+    # Keep stdout strictly reserved for JSON-RPC wire frames.
+    protocol_out = sys.stdout
+    sys.stdout = sys.stderr
+
     server = ARFMcPServer(
         db_path=args.db,
         universe_path=args.universe,
         value_chain_path=args.value_chain,
         skills_dir=args.skills,
     )
-    server.serve_stdio()
+    server.serve_stdio(stdout=protocol_out)
 
 
 if __name__ == "__main__":
     main()
-

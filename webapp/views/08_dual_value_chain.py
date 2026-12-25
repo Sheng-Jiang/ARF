@@ -7,7 +7,9 @@ value_chain.yaml），公开公司按当周收盘市值实时计算，未上市�
 收盘的静态参考数据。
 """
 import json
+from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -15,6 +17,8 @@ import streamlit as st
 from webapp import data
 from webapp.mobile import inject_mobile_css, show_plotly
 from webapp.ui import get_current_lang, tr
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 is_en = get_current_lang() == "en"
 
@@ -123,7 +127,12 @@ def _names_from_constituents(constituents_json: str) -> str:
         items = json.loads(constituents_json) if constituents_json else []
     except (TypeError, ValueError):
         return ""
-    return tr("、", ", ").join(f"{c['name']} {_fmt_t(c['market_cap_usd'] / 1e12)}" for c in items)
+    parts = []
+    for c in items:
+        cap = c.get("market_cap_usd")
+        cap_val = float(cap) if cap is not None and pd.notna(cap) else 0.0
+        parts.append(f"{c.get('name', '—')} {_fmt_t(cap_val / 1e12)}")
+    return tr("、", ", ").join(parts)
 
 
 # ── 加载数据：优先用 DB 里 pipeline 算出的快照，没有则回退静态数据 ────────────
@@ -138,9 +147,10 @@ if using_live:
     for layer_code in ["L1", "L2", "L3", "L4", "L5"]:
         u = us_rows.loc[layer_code] if layer_code in us_rows.index else None
         c = cn_rows.loc[layer_code] if layer_code in cn_rows.index else None
-        us_cap = float(u["market_cap_usd"]) if u is not None else 0.0
-        cn_cap = float(c["market_cap_usd"]) if c is not None else 0.0
-        layer_name = (u["layer_name"] if u is not None else c["layer_name"]) if (u is not None or c is not None) else layer_code
+        us_cap = float(u["market_cap_usd"]) if (u is not None and pd.notna(u["market_cap_usd"])) else 0.0
+        cn_cap = float(c["market_cap_usd"]) if (c is not None and pd.notna(c["market_cap_usd"])) else 0.0
+        raw_name = (u["layer_name"] if u is not None else c["layer_name"]) if (u is not None or c is not None) else layer_code
+        layer_name = str(raw_name) if (raw_name is not None and pd.notna(raw_name) and str(raw_name).strip()) else layer_code
         layers.append({
             "layer": layer_name,
             "us": us_cap / 1e12,
@@ -362,7 +372,7 @@ st.caption(
 from arf.value_chain import load_value_chain_graph, propagate_shock  # noqa: E402
 
 try:
-    vc_graph = load_value_chain_graph()
+    vc_graph = load_value_chain_graph(_REPO_ROOT / "config" / "value_chain.yaml")
 except Exception as exc:  # noqa: BLE001 — keep Dual Value Chain view usable if YAML is malformed
     st.warning(tr(f"无法加载因果价值网：{exc}", f"Unable to load causal value-chain graph: {exc}"))
     vc_graph = None
@@ -376,31 +386,31 @@ if vc_graph is not None:
     st.session_state.setdefault("vc_sim_shock_pct", -40)
     st.session_state.setdefault("vc_sim_horizon", 18)
 
+    def _apply_vc_preset(source: str, direction: str, shock_pct: int, horizon: int = 18) -> None:
+        st.session_state["vc_sim_source"] = source
+        st.session_state["vc_sim_direction"] = direction
+        st.session_state["vc_sim_shock_pct"] = shock_pct
+        st.session_state["vc_sim_horizon"] = horizon
+
     p1, p2, p3 = st.columns(3)
-    if p1.button(
+    p1.button(
         tr("🇪🇺 EUV / 光刻瓶颈 (EU:L2 −40%)", "🇪🇺 EUV / Lithography Bottleneck (EU:L2 −40%)"),
         use_container_width=True,
-    ):
-        st.session_state["vc_sim_source"] = "EU:L2"
-        st.session_state["vc_sim_direction"] = "downstream"
-        st.session_state["vc_sim_shock_pct"] = -40
-        st.session_state["vc_sim_horizon"] = 18
-    if p2.button(
+        on_click=_apply_vc_preset,
+        args=("EU:L2", "downstream", -40, 18),
+    )
+    p2.button(
         tr("🇺🇸 L3 信用挤压 (US:L3 ↑ −25%)", "🇺🇸 L3 Credit Squeeze (US:L3 ↑ −25%)"),
         use_container_width=True,
-    ):
-        st.session_state["vc_sim_source"] = "US:L3"
-        st.session_state["vc_sim_direction"] = "upstream"
-        st.session_state["vc_sim_shock_pct"] = -25
-        st.session_state["vc_sim_horizon"] = 18
-    if p3.button(
+        on_click=_apply_vc_preset,
+        args=("US:L3", "upstream", -25, 18),
+    )
+    p3.button(
         tr("🇨🇳 光通信断供冲击 (China:L2 −30%)", "🇨🇳 China Optics Shock (China:L2 −30%)"),
         use_container_width=True,
-    ):
-        st.session_state["vc_sim_source"] = "China:L2"
-        st.session_state["vc_sim_direction"] = "downstream"
-        st.session_state["vc_sim_shock_pct"] = -30
-        st.session_state["vc_sim_horizon"] = 18
+        on_click=_apply_vc_preset,
+        args=("China:L2", "downstream", -30, 18),
+    )
 
     c1, c2, c3, c4 = st.columns([1.4, 1.2, 1.6, 1.4])
     with c1:
@@ -444,11 +454,15 @@ if vc_graph is not None:
         for node, val in node_map.items()
         if abs(val) > 1e-6
     ]
-    if shock_rows:
+    if len(shock_rows) > 1:
         shock_df = pd.DataFrame(shock_rows).sort_values(["month", "impact_pct"])
         pivot = shock_df.pivot_table(
-            index="node", columns="month", values="impact_pct", aggfunc="sum", fill_value=0.0
+            index="node", columns="month", values="impact_pct", aggfunc="sum", fill_value=np.nan
         )
+        text_matrix = [
+            [f"{v:+.1f}%" if pd.notna(v) else "" for v in row]
+            for row in pivot.values
+        ]
         heat_fig = go.Figure(
             data=go.Heatmap(
                 z=pivot.values,
@@ -456,8 +470,9 @@ if vc_graph is not None:
                 y=list(pivot.index),
                 colorscale="RdBu",
                 zmid=0.0,
-                text=[[f"{v:+.1f}%" for v in row] for row in pivot.values],
+                text=text_matrix,
                 texttemplate="%{text}",
+                hoverongaps=False,
                 colorbar=dict(title=tr("冲击 %", "Impact %")),
             )
         )
@@ -467,15 +482,21 @@ if vc_graph is not None:
         )
         show_plotly(heat_fig)
         st.dataframe(shock_df, use_container_width=True, hide_index=True)
+    elif sim_shock_pct == 0:
+        st.info(tr("当前初始冲击为 0%，未触发传导。", "Initial shock is 0% — no propagation triggered."))
     else:
         st.info(
             tr(
-                "当前冲击为 0% 或所选方向无下游/上游边。",
-                "Shock is 0% or the selected node has no edges in that direction.",
+                f"节点 `{sim_source}` 在 `{sim_direction}` 方向（{sim_horizon} 个月视野内）无下游/上游传导边。",
+                f"Node `{sim_source}` has no `{sim_direction}` propagation edges within the {sim_horizon}m horizon.",
             )
         )
 
-    with st.expander(tr("查看因果边拓扑（共 14 条）", "Inspect Causal Edge Topology"), expanded=False):
+    edge_count = vc_graph.number_of_edges()
+    with st.expander(
+        tr(f"查看因果边拓扑（共 {edge_count} 条）", f"Inspect Causal Edge Topology ({edge_count} edges)"),
+        expanded=False,
+    ):
         edge_rows = [
             {
                 "source": u,

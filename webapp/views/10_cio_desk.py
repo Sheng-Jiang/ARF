@@ -336,20 +336,22 @@ with tab_regime:
                     "high-ROE names and hedge inefficient-capacity assets.",
                 )
             st.info(rec_text)
+            avg_arf_val = regime.get("avg_arf")
+            avg_arf_str = f"{float(avg_arf_val):.1f}" if avg_arf_val is not None and pd.notna(avg_arf_val) else "—"
             st.markdown(
                 tr(
                     f"""
             - **核心组合已覆盖 AI 标的**: {regime['total_scored']} 只
             - **触发 Froth Flag 泡沫警报**: {froth_count} 只
             - **DCF 逆向隐含增长差额 (g* vs 预期)**: {median_gap:+.1%}
-            - **核心组合 ARF 平均得分**: {regime['avg_arf']:.1f} / 100
+            - **核心组合 ARF 平均得分**: {avg_arf_str} / 100
             - **统计快照日**: {regime['snapshot_date']}
             """,
                     f"""
             - **AI names covered in the core portfolio**: {regime['total_scored']}
             - **Froth Flag warnings triggered**: {froth_count}
             - **Reverse-DCF implied growth gap (g* vs consensus)**: {median_gap:+.1%}
-            - **Average ARF score of the core portfolio**: {regime['avg_arf']:.1f} / 100
+            - **Average ARF score of the core portfolio**: {avg_arf_str} / 100
             - **Snapshot date**: {regime['snapshot_date']}
             """,
                 )
@@ -417,28 +419,34 @@ with tab_barometer:
         ),
         expanded=False,
     ):
-        bottleneck_label = tr(
-            "HBM / EUV / CoWoS 物理瓶颈 (Bottleneck)",
-            "HBM / EUV / CoWoS Bottleneck",
-        )
-        _eco_presets = {
-            tr("基准中性 (Baseline Neutral)", "Baseline Neutral"): (0, 100),
-            tr("L3 信用挤压 / 生态熊市 (Credit Squeeze)", "L3 Credit Squeeze (Eco-Mesh Bear)"): (-25, 100),
-            bottleneck_label: (15, 60),
-            tr("云巨头 CapEx 超级周期 (Supercycle)", "Hyperscaler CapEx Supercycle"): (35, 90),
+        _eco_preset_values = {
+            "neutral": (0, 100),
+            "credit_squeeze": (-25, 100),
+            "bottleneck": (15, 60),
+            "supercycle": (35, 90),
         }
-        preset_labels = list(_eco_presets)
-        chosen_preset = st.selectbox(
-            tr("🎛️ Eco-Mesh 压力情景预设", "🎛️ Eco-Mesh Stress Preset"),
-            preset_labels,
-            index=0,
-            key="eco_mesh_preset",
-        )
-        if st.session_state.get("_last_eco_preset") != chosen_preset:
-            p_shock, p_cap = _eco_presets[chosen_preset]
+        _eco_preset_labels = {
+            "neutral": tr("基准中性 (Baseline Neutral)", "Baseline Neutral"),
+            "credit_squeeze": tr("L3 信用挤压 / 生态熊市 (Credit Squeeze)", "L3 Credit Squeeze (Eco-Mesh Bear)"),
+            "bottleneck": tr("HBM / EUV / CoWoS 物理瓶颈 (Bottleneck)", "HBM / EUV / CoWoS Bottleneck"),
+            "supercycle": tr("云巨头 CapEx 超级周期 (Supercycle)", "Hyperscaler CapEx Supercycle"),
+        }
+        st.session_state.setdefault("eco_mesh_preset", "neutral")
+        st.session_state.setdefault("cio_capex_shock", 0)
+        st.session_state.setdefault("cio_capacity_cap", 100)
+
+        def _on_eco_preset_change() -> None:
+            p_shock, p_cap = _eco_preset_values[st.session_state["eco_mesh_preset"]]
             st.session_state["cio_capex_shock"] = p_shock
             st.session_state["cio_capacity_cap"] = p_cap
-            st.session_state["_last_eco_preset"] = chosen_preset
+
+        chosen_preset = st.selectbox(
+            tr("🎛️ Eco-Mesh 压力情景预设", "🎛️ Eco-Mesh Stress Preset"),
+            list(_eco_preset_values),
+            format_func=lambda key: _eco_preset_labels[key],
+            key="eco_mesh_preset",
+            on_change=_on_eco_preset_change,
+        )
 
         sim_col1, sim_col2, sim_col3 = st.columns([2, 2, 2])
         with sim_col1:
@@ -493,9 +501,12 @@ with tab_barometer:
                 ),
             )
 
+        from pathlib import Path
+
         from arf.value_chain import simulate_counterfactual
 
-        if chosen_preset == bottleneck_label or (capex_shock == 0 and capacity_cap < 100):
+        _vc_path = Path(__file__).resolve().parents[2] / "config" / "value_chain.yaml"
+        if chosen_preset == "bottleneck" or (capex_shock == 0 and capacity_cap < 100):
             graph_source = "EU:L2"
             graph_direction = "downstream"
             graph_magnitude = -(100 - capacity_cap) / 100.0
@@ -504,18 +515,23 @@ with tab_barometer:
             graph_direction = "upstream"
             graph_magnitude = capex_shock / 100.0
         graph_horizon = 18
-        graph_impacts = simulate_counterfactual(
-            graph_source,
-            graph_magnitude,
-            horizon_months=graph_horizon,
-            direction=graph_direction,
-        )
-        graph_rows = [
-            {"month": month, "node": node, "impact": impact}
-            for month, impacts in graph_impacts.items()
-            for node, impact in impacts.items()
-            if abs(impact) > 1e-6
-        ]
+        try:
+            graph_impacts = simulate_counterfactual(
+                graph_source,
+                graph_magnitude,
+                path=_vc_path,
+                horizon_months=graph_horizon,
+                direction=graph_direction,
+            )
+            graph_rows = [
+                {"month": month, "node": node, "impact": impact}
+                for month, impacts in graph_impacts.items()
+                for node, impact in impacts.items()
+                if abs(impact) > 1e-6
+            ]
+        except Exception as exc:  # noqa: BLE001 — keep CIO desk resilient if YAML is missing
+            st.warning(tr(f"因果图模拟不可用：{exc}", f"Causal graph simulation unavailable: {exc}"))
+            graph_rows = []
         if graph_rows:
             st.caption(
                 tr(
@@ -1023,7 +1039,7 @@ with tab_control:
         if blob:
             st.caption(
                 f"GCS: gs://{blob.get('bucket')}/{blob.get('object')} · "
-                f"{blob.get('size', 0) / 1e6:.1f} MB · updated {blob.get('updated')}"
+                f"{(blob.get('size') or 0) / 1e6:.1f} MB · updated {blob.get('updated')}"
             )
         legs = freshness.get("legs", {})
         if legs:

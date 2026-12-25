@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import json
+import math
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
@@ -16,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from arf.config import load_universe
 from arf.db import init_db
+from arf.diligence import DiligenceCriterion, DiligenceScorecard
 
 
 class SkillTemplate(BaseModel):
@@ -34,47 +38,35 @@ class SkillTemplate(BaseModel):
     guardrails: list[str] = Field(default_factory=list)
 
 
-class WetLabCriterion(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    id: str = Field(min_length=1)
-    criterion: str = Field(min_length=1)
-    weight: float = Field(ge=0.0, le=1.0)
-    guidance: str = ""
+WetLabCriterion = DiligenceCriterion
 
 
-class WetLabScorecard(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class WetLabScorecard(DiligenceScorecard):
+    """Strict 10-criterion wet-lab diligence scorecard schema."""
 
-    id: str = Field(min_length=1)
-    name: str = Field(min_length=1)
-    category: Literal["diligence"] = "diligence"
-    purpose: str = Field(min_length=1)
-    version: str = "1.0"
-    scoring_scale: Literal["0-10"] = "0-10"
-    criteria: list[WetLabCriterion] = Field(min_length=10, max_length=10)
-
-    @property
-    def total_weight(self) -> float:
-        return sum(item.weight for item in self.criteria)
+    criteria: list[DiligenceCriterion] = Field(min_length=10, max_length=10)
 
 
-def load_skill_templates(directory: Path) -> list[SkillTemplate | WetLabScorecard]:
+def load_skill_templates(directory: Path) -> list[SkillTemplate | DiligenceScorecard]:
     """Load and strictly validate every YAML template in a skills directory."""
 
-    templates: list[SkillTemplate | WetLabScorecard] = []
+    templates: list[SkillTemplate | DiligenceScorecard] = []
+    seen_ids: set[str] = set()
     for path in sorted(directory.glob("*.yaml")):
         with path.open(encoding="utf-8") as handle:
             raw = yaml.safe_load(handle) or {}
+        if not isinstance(raw, dict):
+            raise ValueError(f"{path}: skill template must be a YAML mapping")
         if "criteria" in raw:
-            template = WetLabScorecard.model_validate(raw)
-            if abs(template.total_weight - 1.0) > 1e-9:
-                raise ValueError(
-                    f"{path}: wet-lab criteria weights must sum to 1.0 "
-                    f"(got {template.total_weight})"
-                )
+            if raw.get("id") == "ai_biopharma_wetlab_diligence":
+                template: SkillTemplate | DiligenceScorecard = WetLabScorecard.model_validate(raw)
+            else:
+                template = DiligenceScorecard.model_validate(raw)
         else:
             template = SkillTemplate.model_validate(raw)
+        if template.id in seen_ids:
+            raise ValueError(f"{path}: duplicate template id {template.id!r}")
+        seen_ids.add(template.id)
         templates.append(template)
     if not templates:
         raise ValueError(f"No skill templates found in {directory}")
@@ -86,19 +78,21 @@ def _clean_scalar(value: object) -> object:
         return None
     if value is pd.NA or value is pd.NaT:
         return None
-    if isinstance(value, float) and (pd.isna(value) or pd.isnull(value)):
-        return None
     if isinstance(value, pd.Timestamp):
         return value.date().isoformat()
     if isinstance(value, date):
         return value.isoformat()
     if isinstance(value, pd.Series):
         return value.to_dict()
-    if hasattr(value, "item"):
-        try:
-            return value.item()
-        except (ValueError, TypeError):
-            pass
+    if hasattr(value, "item") and not isinstance(value, (bytes, bytearray)):
+        with contextlib.suppress(ValueError, TypeError):
+            value = value.item()
+    if isinstance(value, Decimal):
+        value = float(value)
+    if isinstance(value, float):
+        if pd.isna(value) or not math.isfinite(value):
+            return None
+        return 0.0 if value == 0.0 else value
     return value
 
 
@@ -122,7 +116,7 @@ def _write_csv(path: Path, frame: pd.DataFrame) -> None:
 def _write_json(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n",
         encoding="utf-8",
     )
 
@@ -158,8 +152,8 @@ def build_three_pole_table(
             MEDIAN(arf) AS median_arf,
             MEDIAN(v_score) AS median_v_score,
             MEDIAN(e_score) AS median_e_score,
-            SUM(CASE WHEN froth_flag THEN 1 ELSE 0 END) AS froth_count,
-            SUM(CASE WHEN solvency_stress_flag THEN 1 ELSE 0 END) AS s_flag_count
+            CAST(SUM(CASE WHEN froth_flag THEN 1 ELSE 0 END) AS BIGINT) AS froth_count,
+            CAST(SUM(CASE WHEN solvency_stress_flag THEN 1 ELSE 0 END) AS BIGINT) AS s_flag_count
         FROM snapshots
         WHERE as_of_date = ?
           AND leg IN ('US', 'China', 'Europe-ref')
@@ -201,6 +195,10 @@ def build_theme_cohort_table(
     as_of: date,
     universe_path: Path = Path("config/universe.yaml"),
 ) -> pd.DataFrame:
+    if not universe_path.exists():
+        return pd.DataFrame(
+            columns=["theme", "leg", "company_count", "median_arf", "s_flag_count"]
+        )
     universe = load_universe(universe_path)
     theme_by_ticker = {
         entry.ticker: sorted(entry.themes)
@@ -256,16 +254,26 @@ def build_vertical_scurve_table(
             ROUND(MEDIAN(revenue_3yr_cagr), 6) AS median_revenue_3yr_cagr,
             ROUND(
                 MEDIAN(
-                    free_cash_flow / CASE
-                        WHEN financial_fx_usd IS NOT NULL AND financial_fx_usd > 0 THEN financial_fx_usd
-                        WHEN fx_rate_usd IS NOT NULL AND fx_rate_usd > 0 THEN fx_rate_usd
-                        ELSE 1.0
+                    CASE
+                        WHEN free_cash_flow IS NULL OR NOT isfinite(free_cash_flow) THEN NULL
+                        WHEN financial_fx_usd IS NOT NULL
+                             AND isfinite(financial_fx_usd)
+                             AND financial_fx_usd > 0
+                            THEN free_cash_flow / financial_fx_usd
+                        WHEN (financial_currency IS NULL OR financial_currency = currency)
+                             AND fx_rate_usd IS NOT NULL
+                             AND isfinite(fx_rate_usd)
+                             AND fx_rate_usd > 0
+                            THEN free_cash_flow / fx_rate_usd
+                        WHEN COALESCE(financial_currency, currency, 'USD') = 'USD'
+                            THEN free_cash_flow
+                        ELSE NULL
                     END
                 ),
                 6
             ) AS median_free_cash_flow_usd,
-            SUM(CASE WHEN froth_flag THEN 1 ELSE 0 END) AS froth_count,
-            SUM(CASE WHEN solvency_stress_flag THEN 1 ELSE 0 END) AS s_flag_count
+            CAST(SUM(CASE WHEN froth_flag THEN 1 ELSE 0 END) AS BIGINT) AS froth_count,
+            CAST(SUM(CASE WHEN solvency_stress_flag THEN 1 ELSE 0 END) AS BIGINT) AS s_flag_count
         FROM snapshots
         WHERE as_of_date = ?
           AND leg IN ('US', 'China')
@@ -349,7 +357,15 @@ def _markdown_table(frame: pd.DataFrame) -> list[str]:
             elif isinstance(value, float):
                 values.append(f"{value:.6f}".rstrip("0").rstrip("."))
             else:
-                values.append(str(value).replace("|", "\\|"))
+                text = (
+                    str(value)
+                    .replace("\r\n", " ")
+                    .replace("\r", " ")
+                    .replace("\n", " ")
+                    .replace("\\", "\\\\")
+                    .replace("|", "\\|")
+                )
+                values.append(text)
         lines.append("| " + " | ".join(values) + " |")
     return lines
 
@@ -371,12 +387,7 @@ def export_memo_data_pack(
     value_chain = build_value_chain_table(conn, resolved)
 
     templates = load_skill_templates(skills_path)
-    templates_payload = [
-        template.model_dump(mode="json", exclude={"criteria"})
-        if isinstance(template, SkillTemplate)
-        else template.model_dump(mode="json")
-        for template in templates
-    ]
+    templates_payload = [template.model_dump(mode="json") for template in templates]
 
     output_dir.mkdir(parents=True, exist_ok=True)
     stem = f"arf_memo_{resolved.isoformat()}"

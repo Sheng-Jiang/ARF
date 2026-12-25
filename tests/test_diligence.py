@@ -133,3 +133,55 @@ def test_render_diligence_memo_markdown_includes_all_sections():
     for item in card.criteria:
         assert item.criterion in md
 
+
+def test_evaluate_scorecard_rounds_after_gates_and_handles_float_eps():
+    import numpy as np
+
+    card = load_scorecards(SKILLS_DIR)["wrapper_red_flag_audit"]
+
+    # 7.496 < 7.50 -> must stay CONDITIONAL and NOT display 7.50.
+    scores_7496 = {item.id: 7.5 for item in card.criteria}
+    scores_7496["team_production_proof"] = 7.6
+    scores_7496["eval_regression_discipline"] = 7.4
+    res = evaluate_scorecard(card, "EdgeCase", scores_7496)
+    assert res.verdict == "CONDITIONAL"
+    assert res.weighted_score < 7.5
+
+    # 5.496 < 5.50 -> must stay NO_GO.
+    scores_5496 = {item.id: 5.5 for item in card.criteria}
+    scores_5496["team_production_proof"] = 5.6
+    scores_5496["eval_regression_discipline"] = 5.4
+    res_low = evaluate_scorecard(card, "LowEdge", scores_5496)
+    assert res_low.verdict == "NO_GO"
+    assert res_low.weighted_score < 5.5
+
+    # Float representation boundary: (0.1 + 0.2) * 10 = 3.0000000000000004 must still veto.
+    scores_veto_eps = {item.id: 8.0 for item in card.criteria}
+    scores_veto_eps["frontier_2x_survival"] = (0.1 + 0.2) * 10.0
+    res_veto = evaluate_scorecard(card, "EpsVeto", scores_veto_eps)
+    assert res_veto.critical_vetoes == ["Frontier 2x capability survival"]
+    assert res_veto.verdict == "CONDITIONAL"
+
+    # Reject numpy.bool_.
+    bad_bool = {item.id: 6.0 for item in card.criteria}
+    bad_bool["frontier_2x_survival"] = np.bool_(True)  # type: ignore[assignment]
+    with pytest.raises(ValueError, match="not bool"):
+        evaluate_scorecard(card, "BoolBad", bad_bool)
+
+
+def test_render_diligence_memo_escapes_backslashes_pipes_and_newlines():
+    card = load_scorecards(SKILLS_DIR)["wrapper_red_flag_audit"]
+    scores = {item.id: 8.0 for item in card.criteria}
+    notes = {"frontier_2x_survival": "line1\r\nline2 \\| col"}
+    assessment = evaluate_scorecard(
+        card,
+        "Pipe\\Co\nInc",
+        scores,
+        notes,
+        as_of_date=date(2026, 12, 25),
+    )
+    md = render_diligence_memo_markdown(assessment)
+    assert "Pipe\\Co Inc" in md
+    assert "line1 line2 \\\\\\| col" in md
+    assert "\r" not in md
+

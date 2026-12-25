@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 DiligenceVerdict = Literal["GO", "CONDITIONAL", "NO_GO"]
 
@@ -16,6 +16,12 @@ CRITICAL_VETO_MIN_WEIGHT = 0.12
 CRITICAL_VETO_MAX_SCORE = 3.0
 NO_GO_THRESHOLD = 5.5
 GO_THRESHOLD = 7.5
+_EPS = 1e-9
+
+
+def _is_bool_like(value: object) -> bool:
+    """Reject Python bool and NumPy 1.x/2.x boolean scalars from numeric fields."""
+    return isinstance(value, bool) or type(value).__name__ in ("bool", "bool_")
 
 
 class DiligenceCriterion(BaseModel):
@@ -25,8 +31,15 @@ class DiligenceCriterion(BaseModel):
 
     id: str = Field(min_length=1)
     criterion: str = Field(min_length=1)
-    weight: float = Field(ge=0.0, le=1.0)
+    weight: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
     guidance: str = ""
+
+    @field_validator("weight", mode="before")
+    @classmethod
+    def _reject_bool_weight(cls, value: object) -> object:
+        if _is_bool_like(value):
+            raise ValueError("weight must be numeric, not bool")
+        return value
 
 
 class DiligenceScorecard(BaseModel):
@@ -51,7 +64,7 @@ class DiligenceScorecard(BaseModel):
         ids = [item.id for item in self.criteria]
         if len(ids) != len(set(ids)):
             raise ValueError(f"{self.id}: duplicate criterion IDs in scorecard")
-        if abs(self.total_weight - 1.0) > 1e-9:
+        if abs(self.total_weight - 1.0) > _EPS:
             raise ValueError(
                 f"{self.id}: criterion weights must sum to 1.0 (got {self.total_weight})"
             )
@@ -65,11 +78,18 @@ class CriterionResult(BaseModel):
 
     id: str
     criterion: str
-    weight: float
-    score: float = Field(ge=0.0, le=10.0)
-    weighted_contribution: float
+    weight: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    score: float = Field(ge=0.0, le=10.0, allow_inf_nan=False)
+    weighted_contribution: float = Field(ge=0.0, le=10.0, allow_inf_nan=False)
     is_critical_veto: bool
     note: str = ""
+
+    @field_validator("weight", "score", "weighted_contribution", mode="before")
+    @classmethod
+    def _reject_bool_numbers(cls, value: object) -> object:
+        if _is_bool_like(value):
+            raise ValueError("numeric field cannot be bool")
+        return value
 
 
 class DiligenceAssessment(BaseModel):
@@ -83,12 +103,19 @@ class DiligenceAssessment(BaseModel):
     ticker: str | None = None
     as_of_date: date
     evaluator: str = "ARF 2.0 Intelligence Desk"
-    weighted_score: float = Field(ge=0.0, le=10.0)
+    weighted_score: float = Field(ge=0.0, le=10.0, allow_inf_nan=False)
     verdict: DiligenceVerdict
     critical_vetoes: list[str] = Field(default_factory=list)
     results: list[CriterionResult] = Field(default_factory=list)
     quant_context: dict[str, object] = Field(default_factory=dict)
     executive_summary: str = ""
+
+    @field_validator("weighted_score", mode="before")
+    @classmethod
+    def _reject_bool_weighted(cls, value: object) -> object:
+        if _is_bool_like(value):
+            raise ValueError("weighted_score must be numeric, not bool")
+        return value
 
 
 def load_scorecards(
@@ -99,7 +126,7 @@ def load_scorecards(
     for path in sorted(skills_dir.glob("*.yaml")):
         with path.open(encoding="utf-8") as handle:
             raw = yaml.safe_load(handle) or {}
-        if "criteria" not in raw:
+        if not isinstance(raw, dict) or "criteria" not in raw:
             continue
         card = DiligenceScorecard.model_validate(raw)
         if card.id in scorecards:
@@ -111,7 +138,7 @@ def load_scorecards(
 
 
 def _validate_score(criterion_id: str, value: object) -> float:
-    if isinstance(value, bool):
+    if _is_bool_like(value):
         raise ValueError(f"Score for {criterion_id!r} must be numeric, not bool")
     try:
         numeric = float(value)  # type: ignore[arg-type]
@@ -123,7 +150,7 @@ def _validate_score(criterion_id: str, value: object) -> float:
         raise ValueError(
             f"Score for {criterion_id!r} must be between 0 and 10 (got {numeric})"
         )
-    return numeric
+    return 0.0 if numeric == 0.0 else numeric
 
 
 def evaluate_scorecard(
@@ -162,8 +189,8 @@ def evaluate_scorecard(
         contribution = round(item.weight * score, 4)
         weighted_total += item.weight * score
         is_veto = (
-            item.weight >= CRITICAL_VETO_MIN_WEIGHT
-            and score <= CRITICAL_VETO_MAX_SCORE
+            item.weight >= CRITICAL_VETO_MIN_WEIGHT - _EPS
+            and score <= CRITICAL_VETO_MAX_SCORE + _EPS
         )
         if is_veto:
             vetoes.append(item.criterion)
@@ -173,19 +200,25 @@ def evaluate_scorecard(
                 criterion=item.criterion,
                 weight=item.weight,
                 score=score,
-                weighted_contribution=contribution,
+                weighted_contribution=min(10.0, max(0.0, contribution)),
                 is_critical_veto=is_veto,
                 note=str(note_map.get(item.id, "") or "").strip(),
             )
         )
 
-    weighted_score = round(weighted_total, 2)
-    if weighted_score < NO_GO_THRESHOLD or len(vetoes) >= 2:
+    # Evaluate verdict gates on the unrounded total with float tolerance so
+    # 7.496 never rounds up across the 7.50 GO threshold.
+    if weighted_total < NO_GO_THRESHOLD - _EPS or len(vetoes) >= 2:
         verdict: DiligenceVerdict = "NO_GO"
-    elif weighted_score < GO_THRESHOLD or len(vetoes) == 1:
+    elif weighted_total < GO_THRESHOLD - _EPS or len(vetoes) == 1:
         verdict = "CONDITIONAL"
     else:
         verdict = "GO"
+
+    # Floor (with tiny epsilon for exact binary floats) so displayed score
+    # stays consistent with threshold-based verdicts.
+    floored = math.floor((weighted_total + 1e-12) * 100.0) / 100.0
+    weighted_score = min(10.0, max(0.0, 0.0 if floored == 0.0 else floored))
 
     cleaned_ticker = ticker.strip().upper() if ticker and ticker.strip() else None
     return DiligenceAssessment(
@@ -204,11 +237,33 @@ def evaluate_scorecard(
     )
 
 
+def _fmt_inline(value: object) -> str:
+    if value is None:
+        return "—"
+    text = str(value).replace("\r\n", " ").replace("\r", " ").replace("\n", " ").strip()
+    return text if text else "—"
+
+
 def _fmt_cell(value: object) -> str:
     if value is None:
         return "—"
-    text = str(value).replace("|", "\\|").replace("\n", " ").strip()
+    text = (
+        str(value)
+        .replace("\r\n", " ")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("\\", "\\\\")
+        .replace("|", "\\|")
+        .strip()
+    )
     return text if text else "—"
+
+
+def _fmt_weight(weight: float) -> str:
+    pct = weight * 100.0
+    if abs(pct - round(pct)) < 1e-6:
+        return f"{round(pct)}%"
+    return f"{pct:.1f}%"
 
 
 def render_diligence_memo_markdown(assessment: DiligenceAssessment) -> str:
@@ -219,19 +274,21 @@ def render_diligence_memo_markdown(assessment: DiligenceAssessment) -> str:
         "NO_GO": "🔴 NO-GO",
     }[assessment.verdict]
 
+    target_label = _fmt_inline(assessment.target_name)
     title_target = (
-        f"{assessment.target_name} ({assessment.ticker})"
+        f"{target_label} ({_fmt_inline(assessment.ticker)})"
         if assessment.ticker
-        else assessment.target_name
+        else target_label
     )
+    safe_id = _fmt_inline(assessment.scorecard_id).replace("`", "")
     lines = [
-        f"# {assessment.scorecard_name}: {title_target}",
+        f"# {_fmt_inline(assessment.scorecard_name)}: {title_target}",
         "",
         f"- **Verdict:** **{verdict_badge}**",
         f"- **Weighted Score:** **{assessment.weighted_score:.2f} / 10.00**",
         f"- **Assessment Date:** {assessment.as_of_date.isoformat()}",
-        f"- **Prepared By:** {assessment.evaluator}",
-        f"- **Scorecard ID:** `{assessment.scorecard_id}`",
+        f"- **Prepared By:** {_fmt_inline(assessment.evaluator)}",
+        f"- **Scorecard ID:** `{safe_id}`",
         "",
     ]
 
@@ -258,23 +315,27 @@ def render_diligence_memo_markdown(assessment: DiligenceAssessment) -> str:
         lines.extend([
             "## Critical Red-Flag Vetoes Triggered",
             "",
-            *(f"- ⚠️ **{name}** (high-weight criterion scored ≤ {CRITICAL_VETO_MAX_SCORE:.1f}/10)"
-              for name in assessment.critical_vetoes),
+            *(
+                f"- ⚠️ **{_fmt_inline(name)}** "
+                f"(high-weight criterion scored ≤ {CRITICAL_VETO_MAX_SCORE:.1f}/10)"
+                for name in assessment.critical_vetoes
+            ),
             "",
         ])
 
     lines.extend([
-        "## 10-Criterion Scorecard Breakdown",
+        f"## {len(assessment.results)}-Criterion Scorecard Breakdown",
         "",
         "| Criterion | Weight | Score (/10) | Weighted | Flag | Evidence / Notes |",
         "| --- | ---: | ---: | ---: | :---: | --- |",
     ])
     for item in assessment.results:
         flag = "⚠️ VETO" if item.is_critical_veto else "—"
+        score_disp = 0.0 if item.score == 0.0 else item.score
         lines.append(
             f"| {_fmt_cell(item.criterion)} "
-            f"| {item.weight:.0%} "
-            f"| {item.score:.1f} "
+            f"| {_fmt_weight(item.weight)} "
+            f"| {score_disp:.2f} "
             f"| {item.weighted_contribution:.2f} "
             f"| {flag} "
             f"| {_fmt_cell(item.note)} |"
@@ -297,4 +358,3 @@ def render_diligence_memo_markdown(assessment: DiligenceAssessment) -> str:
         "Verdicts and vetoes are computed outside any LLM._",
     ])
     return "\n".join(lines).rstrip() + "\n"
-

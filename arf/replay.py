@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 from datetime import date, timedelta
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Literal
 
 import duckdb
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from arf.db import init_db
 
@@ -24,6 +25,15 @@ class ReplayConfig(BaseModel):
     min_common_tickers: int = Field(default=10, ge=2)
     core_only: bool = True
     strict_point_in_time: bool = False
+
+    @field_validator("horizons_days")
+    @classmethod
+    def _validate_horizons(cls, value: tuple[int, ...]) -> tuple[int, ...]:
+        if not value:
+            raise ValueError("horizons_days must contain at least one positive horizon")
+        if any(h < 1 for h in value):
+            raise ValueError("horizons_days values must all be >= 1")
+        return tuple(sorted(set(value)))
 
 
 class FactorStabilityRow(BaseModel):
@@ -97,8 +107,9 @@ def point_in_time_snapshot(
 ) -> pd.DataFrame:
     """Return the latest complete snapshot visible by the replay cutoff.
 
-    A rerun only suppresses revisions published after ``as_of``. Revisions
-    without a fetched timestamp are legacy rows and remain visible.
+    A rerun only suppresses revisions published after ``visibility_as_of`` (or
+    ``as_of`` when omitted). Revisions without a fetched timestamp are legacy
+    rows and remain visible.
     """
 
     cutoff = visibility_as_of if visibility_as_of is not None else as_of
@@ -145,48 +156,54 @@ def point_in_time_snapshot(
     ).fetchdf()
 
 
-def snapshot_dates(
-    conn: duckdb.DuckDBPyConnection,
-    end: date,
-) -> list[date]:
-    rows = conn.execute(
-        """
-        SELECT DISTINCT as_of_date
-        FROM snapshot_revisions
-        WHERE as_of_date <= ?
-          AND (fetched_at IS NULL OR CAST(fetched_at AS DATE) <= ?)
-        ORDER BY as_of_date
-        """,
-        [end, end],
-    ).fetchall()
-    return [row[0] for row in rows]
-
-
 def point_in_time_snapshot_dates(
     conn: duckdb.DuckDBPyConnection,
     end: date,
+    *,
+    strict_point_in_time: bool = False,
 ) -> list[date]:
-    """Return dates for complete whole-run revisions visible by ``end``."""
+    """Return dates for complete whole-run revisions visible under the active PIT rule."""
 
-    rows = conn.execute(
-        """
-        WITH visible AS (
-            SELECT as_of_date, revision
-            FROM snapshot_revisions
-            WHERE as_of_date <= ?
-              AND (fetched_at IS NULL OR CAST(fetched_at AS DATE) <= ?)
-        ),
-        runs AS (
-            SELECT as_of_date, MAX(revision) AS revision
-            FROM visible
-            GROUP BY as_of_date
-        )
-        SELECT as_of_date
-        FROM runs
-        ORDER BY as_of_date
-        """,
-        [end, end],
-    ).fetchall()
+    if strict_point_in_time:
+        rows = conn.execute(
+            """
+            WITH visible AS (
+                SELECT as_of_date, revision
+                FROM snapshot_revisions
+                WHERE as_of_date <= ?
+                  AND (fetched_at IS NULL OR CAST(fetched_at AS DATE) <= as_of_date)
+            ),
+            runs AS (
+                SELECT as_of_date, MAX(revision) AS revision
+                FROM visible
+                GROUP BY as_of_date
+            )
+            SELECT as_of_date
+            FROM runs
+            ORDER BY as_of_date
+            """,
+            [end],
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            WITH visible AS (
+                SELECT as_of_date, revision
+                FROM snapshot_revisions
+                WHERE as_of_date <= ?
+                  AND (fetched_at IS NULL OR CAST(fetched_at AS DATE) <= ?)
+            ),
+            runs AS (
+                SELECT as_of_date, MAX(revision) AS revision
+                FROM visible
+                GROUP BY as_of_date
+            )
+            SELECT as_of_date
+            FROM runs
+            ORDER BY as_of_date
+            """,
+            [end, end],
+        ).fetchall()
     return [row[0] for row in rows]
 
 
@@ -220,22 +237,93 @@ def _comparable_cohorts(frame: pd.DataFrame, config: ReplayConfig) -> pd.DataFra
     return comparable
 
 
-def compute_factor_stability(
+def _load_visible_snapshot_frames(
     conn: duckdb.DuckDBPyConnection,
     end: date,
     config: ReplayConfig,
-    factors: tuple[str, ...] = ("arf", "e_score", "v_score", "implied_growth_gap"),
-) -> list[FactorStabilityRow]:
-    """Measure rank stability between consecutive point-in-time snapshots."""
-
-    rows: list[FactorStabilityRow] = []
-    previous: tuple[date, pd.DataFrame] | None = None
-    for snapshot_date in point_in_time_snapshot_dates(conn, end):
+) -> list[tuple[date, pd.DataFrame]]:
+    """Preload each visible snapshot once in chronological order."""
+    frames: list[tuple[date, pd.DataFrame]] = []
+    for snapshot_date in point_in_time_snapshot_dates(
+        conn, end, strict_point_in_time=config.strict_point_in_time
+    ):
         visibility_cutoff = snapshot_date if config.strict_point_in_time else end
         frame = point_in_time_snapshot(conn, snapshot_date, visibility_cutoff)
         if frame.empty:
             continue
         frame = _comparable_cohorts(frame, config)
+        if frame.empty:
+            continue
+        frames.append((snapshot_date, frame))
+    return frames
+
+
+def _preload_price_index(
+    conn: duckdb.DuckDBPyConnection,
+    end: date,
+) -> dict[str, tuple[list[date], list[float]]]:
+    """Load positive closing prices up to ``end`` once for O(log N) lookup."""
+    df = conn.execute(
+        """
+        SELECT ticker, date, close
+        FROM daily_prices
+        WHERE date <= ?
+          AND close IS NOT NULL
+          AND close > 0
+        ORDER BY ticker, date
+        """,
+        [end],
+    ).fetchdf()
+    if df.empty:
+        return {}
+
+    index: dict[str, tuple[list[date], list[float]]] = {}
+    for ticker, group in df.groupby("ticker", sort=False):
+        raw_dates = pd.to_datetime(group["date"]).dt.date.tolist()
+        closes = [float(val) for val in group["close"].tolist()]
+        index[str(ticker)] = (raw_dates, closes)
+    return index
+
+
+def _price_on_or_before(
+    series: tuple[list[date], list[float]] | None,
+    cutoff: date,
+) -> float | None:
+    if series is None:
+        return None
+    dates, closes = series
+    pos = bisect.bisect_right(dates, cutoff) - 1
+    return closes[pos] if pos >= 0 else None
+
+
+def _price_on_or_after(
+    series: tuple[list[date], list[float]] | None,
+    start: date,
+    end: date,
+) -> float | None:
+    if series is None:
+        return None
+    dates, closes = series
+    pos = bisect.bisect_left(dates, start)
+    if pos < len(dates) and dates[pos] <= end:
+        return closes[pos]
+    return None
+
+
+def compute_factor_stability(
+    conn: duckdb.DuckDBPyConnection,
+    end: date,
+    config: ReplayConfig,
+    factors: tuple[str, ...] = ("arf", "e_score", "v_score", "implied_growth_gap"),
+    *,
+    _frames: list[tuple[date, pd.DataFrame]] | None = None,
+) -> list[FactorStabilityRow]:
+    """Measure rank stability between consecutive point-in-time snapshots."""
+
+    frames = _frames if _frames is not None else _load_visible_snapshot_frames(conn, end, config)
+    rows: list[FactorStabilityRow] = []
+    previous: tuple[date, pd.DataFrame] | None = None
+    for snapshot_date, frame in frames:
         if previous is not None:
             previous_date, previous_frame = previous
             previous_groups = {
@@ -281,55 +369,13 @@ def compute_factor_stability(
     return rows
 
 
-def _closing_price_on_or_after(
-    conn: duckdb.DuckDBPyConnection,
-    ticker: str,
-    start: date,
-    end: date,
-) -> float | None:
-    row = conn.execute(
-        """
-        SELECT close
-        FROM daily_prices
-        WHERE ticker = ?
-          AND date >= ?
-          AND date <= ?
-          AND close IS NOT NULL
-          AND close > 0
-        ORDER BY date
-        LIMIT 1
-        """,
-        [ticker, start, end],
-    ).fetchone()
-    return float(row[0]) if row is not None else None
-
-
-def _closing_price_on_or_before(
-    conn: duckdb.DuckDBPyConnection,
-    ticker: str,
-    cutoff: date,
-) -> float | None:
-    row = conn.execute(
-        """
-        SELECT close
-        FROM daily_prices
-        WHERE ticker = ?
-          AND date <= ?
-          AND close IS NOT NULL
-          AND close > 0
-        ORDER BY date DESC
-        LIMIT 1
-        """,
-        [ticker, cutoff],
-    ).fetchone()
-    return float(row[0]) if row is not None else None
-
-
 def compute_forward_performance(
     conn: duckdb.DuckDBPyConnection,
     end: date,
     config: ReplayConfig,
     factors: tuple[str, ...] = ("arf", "e_score", "v_score"),
+    *,
+    _frames: list[tuple[date, pd.DataFrame]] | None = None,
 ) -> list[ForwardPerformanceRow]:
     """Compute rank IC and realized returns at each horizon.
 
@@ -339,23 +385,30 @@ def compute_forward_performance(
     before the snapshot date are excluded.
     """
 
+    frames = _frames if _frames is not None else _load_visible_snapshot_frames(conn, end, config)
+    if not frames:
+        return []
+    price_index = _preload_price_index(conn, end)
     rows: list[ForwardPerformanceRow] = []
-    for snapshot_date in point_in_time_snapshot_dates(conn, end):
-        visibility_cutoff = snapshot_date if config.strict_point_in_time else end
-        frame = point_in_time_snapshot(conn, snapshot_date, visibility_cutoff)
-        if frame.empty:
-            continue
-        frame = _comparable_cohorts(frame, config)
+
+    for snapshot_date, frame in frames:
+        tickers = frame["ticker"].dropna().astype(str).unique().tolist()
+        start_prices = {
+            ticker: _price_on_or_before(price_index.get(ticker), snapshot_date)
+            for ticker in tickers
+        }
 
         for horizon in config.horizons_days:
             target = snapshot_date + timedelta(days=horizon)
             if target > end:
                 continue
             realized: dict[str, float] = {}
-            for ticker in frame["ticker"].dropna().astype(str):
-                start = _closing_price_on_or_before(conn, ticker, snapshot_date)
-                finish = _closing_price_on_or_after(conn, ticker, target, end)
-                if start is not None and finish is not None:
+            for ticker in tickers:
+                start = start_prices[ticker]
+                if start is None:
+                    continue
+                finish = _price_on_or_after(price_index.get(ticker), target, end)
+                if finish is not None:
                     realized[ticker] = (finish / start) - 1.0
 
             if len(realized) < config.min_common_tickers:
@@ -412,16 +465,31 @@ def run_replay_audit(
 
     replay_config = config or ReplayConfig()
     end = resolve_replay_end(conn, as_of)
-    dates = point_in_time_snapshot_dates(conn, end)
-    revision_counts = conn.execute(
-        """
-        SELECT COUNT(DISTINCT (as_of_date, revision)), COUNT(*)
-        FROM snapshot_revisions
-        WHERE as_of_date <= ?
-          AND (fetched_at IS NULL OR CAST(fetched_at AS DATE) <= ?)
-        """,
-        [end, end],
-    ).fetchone()
+    dates = point_in_time_snapshot_dates(
+        conn, end, strict_point_in_time=replay_config.strict_point_in_time
+    )
+    if replay_config.strict_point_in_time:
+        revision_counts = conn.execute(
+            """
+            SELECT COUNT(DISTINCT (as_of_date, revision)), COUNT(*)
+            FROM snapshot_revisions
+            WHERE as_of_date <= ?
+              AND (fetched_at IS NULL OR CAST(fetched_at AS DATE) <= as_of_date)
+            """,
+            [end],
+        ).fetchone()
+    else:
+        revision_counts = conn.execute(
+            """
+            SELECT COUNT(DISTINCT (as_of_date, revision)), COUNT(*)
+            FROM snapshot_revisions
+            WHERE as_of_date <= ?
+              AND (fetched_at IS NULL OR CAST(fetched_at AS DATE) <= ?)
+            """,
+            [end, end],
+        ).fetchone()
+
+    frames = _load_visible_snapshot_frames(conn, end, replay_config)
     return ReplayAudit(
         as_of_date=end,
         first_snapshot_date=dates[0] if dates else None,
@@ -429,8 +497,8 @@ def run_replay_audit(
         snapshot_count=len(dates),
         revision_runs_checked=int(revision_counts[0]),
         snapshot_rows_checked=int(revision_counts[1]),
-        stability=compute_factor_stability(conn, end, replay_config),
-        forward_performance=compute_forward_performance(conn, end, replay_config),
+        stability=compute_factor_stability(conn, end, replay_config, _frames=frames),
+        forward_performance=compute_forward_performance(conn, end, replay_config, _frames=frames),
     )
 
 
@@ -443,7 +511,7 @@ def write_replay_audit(
 
     json_path = output_dir / f"{stem}.json"
     json_path.write_text(
-        json.dumps(audit.model_dump(mode="json"), indent=2, sort_keys=True) + "\n",
+        json.dumps(audit.model_dump(mode="json"), indent=2, sort_keys=True, allow_nan=False) + "\n",
         encoding="utf-8",
     )
 

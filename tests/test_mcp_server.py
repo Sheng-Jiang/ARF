@@ -211,3 +211,48 @@ def test_mcp_serve_stdio_roundtrip(server):
     assert lines[1]["id"] == 11
     assert lines[1]["result"] == {}
 
+
+def test_mcp_strict_jsonrpc_and_input_validation(server):
+    from arf.mcp_server import JSONRPC_INVALID_REQUEST, _sanitize_json
+
+    # Non-finite values sanitize to None (valid RFC 8259 JSON).
+    assert _sanitize_json({"a": float("inf"), "b": float("nan"), "c": -0.0}) == {
+        "a": None, "b": None, "c": 0.0,
+    }
+
+    # Any message without `id` is a notification and receives no reply.
+    assert server.handle_message({"jsonrpc": "2.0", "method": "ping"}) is None
+
+    # Explicit null id or missing/non-string method -> -32600.
+    null_id = server.handle_message({"jsonrpc": "2.0", "id": None, "method": "ping"})
+    assert null_id is not None and null_id["error"]["code"] == JSONRPC_INVALID_REQUEST
+
+    bad_method = server.handle_message({"jsonrpc": "2.0", "id": 1})
+    assert bad_method is not None and bad_method["error"]["code"] == JSONRPC_INVALID_REQUEST
+
+    # Falsy non-dict params -> -32602 (not coerced to {}).
+    bad_params = server.handle_message({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": [],
+    })
+    assert bad_params is not None and bad_params["error"]["code"] == JSONRPC_INVALID_PARAMS
+
+    # Invalid replay horizon <= 0 rejected.
+    bad_h = _call_tool(server, "get_replay_audit", {"horizons_days": [0]})
+    assert bad_h["isError"] is True
+
+    # Both flags false rejected.
+    bad_screen = _call_tool(
+        server,
+        "screen_solvency_and_froth",
+        {"include_froth": False, "include_solvency": False},
+    )
+    assert bad_screen["isError"] is True
+
+    # Invalid causal node rejected.
+    bad_node = _call_tool(
+        server,
+        "simulate_causal_shock",
+        {"source": "ASML", "magnitude": -0.2},
+    )
+    assert bad_node["isError"] is True
+
