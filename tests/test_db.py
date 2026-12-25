@@ -12,6 +12,7 @@ from arf.db import (
     init_db,
     list_pool_ids,
     query_candidates,
+    query_diligence_assessments,
     query_fetch_outcomes,
     query_forecast_revisions,
     query_forecasts,
@@ -27,6 +28,7 @@ from arf.db import (
     query_supply_chain_links,
     query_theses,
     record_fetch_outcomes,
+    save_diligence_assessment,
     start_run,
     update_candidate_status,
     update_opportunity_stage,
@@ -539,6 +541,35 @@ class TestThermometerCohortFilter:
         df["cohort"] = None
         upsert_snapshot(conn, df, date(2026, 8, 9))
         assert query_thermometer_series(conn).iloc[0]["median_arf"] == 40.0
+
+    def test_count_solvency_stress_handles_nulls_and_excludes_newcomers(self, conn):
+        from arf.db import query_thermometer_series
+
+        df = pd.DataFrame([
+            {"ticker": "C1", "leg": "US", "cohort": "core", "arf": 50.0,
+             "froth_flag": False, "solvency_stress_flag": True, "roe": 0.1,
+             "ps_ratio": 3.0, "ev_sales_5yr_percentile": 50.0, "implied_growth_gap": 0.01,
+             "name": "core-sflag"},
+            {"ticker": "C2", "leg": "US", "cohort": None, "arf": 45.0,
+             "froth_flag": False, "solvency_stress_flag": True, "roe": 0.1,
+             "ps_ratio": 3.0, "ev_sales_5yr_percentile": 50.0, "implied_growth_gap": 0.01,
+             "name": "legacy-core-sflag"},
+            {"ticker": "C3", "leg": "US", "cohort": "core", "arf": 40.0,
+             "froth_flag": False, "solvency_stress_flag": None, "roe": 0.1,
+             "ps_ratio": 3.0, "ev_sales_5yr_percentile": 50.0, "implied_growth_gap": 0.01,
+             "name": "core-null-sflag"},
+            {"ticker": "C4", "leg": "US", "cohort": "core", "arf": 35.0,
+             "froth_flag": False, "solvency_stress_flag": False, "roe": 0.1,
+             "ps_ratio": 3.0, "ev_sales_5yr_percentile": 50.0, "implied_growth_gap": 0.01,
+             "name": "core-false-sflag"},
+            {"ticker": "N1", "leg": "US", "cohort": "newcomer", "arf": 95.0,
+             "froth_flag": True, "solvency_stress_flag": True, "roe": 0.0,
+             "ps_ratio": 30.0, "ev_sales_5yr_percentile": 90.0, "implied_growth_gap": 0.2,
+             "name": "newcomer-sflag"},
+        ])
+        upsert_snapshot(conn, df, date(2026, 8, 9))
+        row = query_thermometer_series(conn).iloc[0]
+        assert int(row["count_solvency_stress"]) == 2
 
 
 class TestSchemaMigration:
@@ -1212,6 +1243,119 @@ class TestForecasts:
         reopened = init_db(db_path)
         assert len(query_forecast_revisions(reopened, ticker="NVDA")) == 1
         reopened.close()
+
+
+class TestDiligenceAssessments:
+    def _sample_assessment(
+        self,
+        *,
+        scorecard_id: str = "wrapper_red_flag_audit",
+        ticker: str | None = "NVDA",
+        as_of: date = date(2026, 12, 1),
+        verdict: str = "GO",
+        weighted_score: float = 8.2,
+    ):
+        from arf.diligence import CriterionResult, DiligenceAssessment
+
+        return DiligenceAssessment(
+            scorecard_id=scorecard_id,
+            scorecard_name="48-Hour Red-Flag Wrapper Audit",
+            target_name="NVIDIA",
+            ticker=ticker,
+            as_of_date=as_of,
+            evaluator="ARF Desk",
+            weighted_score=weighted_score,
+            verdict=verdict,  # type: ignore[arg-type]
+            critical_vetoes=["Gross Margin Trap"] if verdict != "GO" else [],
+            results=[
+                CriterionResult(
+                    id="c1",
+                    criterion="Gross Margin Trap",
+                    weight=0.15,
+                    score=8.0 if verdict == "GO" else 2.0,
+                    weighted_contribution=1.2 if verdict == "GO" else 0.3,
+                    is_critical_veto=verdict != "GO",
+                    note="Verified in 10-K",
+                )
+            ],
+            quant_context={"arf": 62.5, "ps_ratio": 21.0},
+            executive_summary="Solid moat.",
+        )
+
+    def test_save_generates_id_and_is_append_only(self, conn):
+        a1 = self._sample_assessment(as_of=date(2026, 12, 1))
+        aid = save_diligence_assessment(
+            conn, a1, created_at=datetime(2026, 12, 1, 10, 0, 0)
+        )
+        assert aid.startswith("dd_wrapper_red_flag_audit_20261201_")
+        assert len(aid.rsplit("_", 1)[-1]) == 6
+
+        explicit = save_diligence_assessment(
+            conn,
+            self._sample_assessment(ticker="pltr", verdict="NO_GO", weighted_score=3.8),
+            assessment_id="dd_custom_001",
+            created_at=datetime(2026, 12, 1, 11, 0, 0),
+        )
+        assert explicit == "dd_custom_001"
+
+        with pytest.raises(duckdb.ConstraintException):
+            save_diligence_assessment(conn, a1, assessment_id="dd_custom_001")
+
+        df = query_diligence_assessments(conn)
+        assert df["assessment_id"].tolist() == ["dd_custom_001", aid]
+        assert df.iloc[0]["ticker"] == "PLTR"
+        assert json.loads(df.iloc[0]["critical_vetoes_json"]) == ["Gross Margin Trap"]
+        assert json.loads(df.iloc[0]["quant_context_json"]) == {"arf": 62.5, "ps_ratio": 21.0}
+
+    def test_query_filters_and_limit(self, conn):
+        save_diligence_assessment(
+            conn,
+            self._sample_assessment(scorecard_id="wrapper_red_flag_audit", ticker="NVDA", verdict="GO"),
+            assessment_id="a1",
+            created_at=datetime(2026, 12, 1, 8, 0, 0),
+        )
+        save_diligence_assessment(
+            conn,
+            self._sample_assessment(scorecard_id="ai_biopharma_wetlab_diligence", ticker="2228.HK", verdict="CONDITIONAL"),
+            assessment_id="a2",
+            created_at=datetime(2026, 12, 1, 9, 0, 0),
+        )
+        save_diligence_assessment(
+            conn,
+            self._sample_assessment(scorecard_id="wrapper_red_flag_audit", ticker="CRWV", verdict="NO_GO"),
+            assessment_id="a3",
+            created_at=datetime(2026, 12, 1, 10, 0, 0),
+        )
+
+        assert query_diligence_assessments(conn, scorecard_id="ai_biopharma_wetlab_diligence")["assessment_id"].tolist() == ["a2"]
+        assert query_diligence_assessments(conn, ticker="nvda")["assessment_id"].tolist() == ["a1"]
+        assert query_diligence_assessments(conn, verdict="no_go")["assessment_id"].tolist() == ["a3"]
+        assert query_diligence_assessments(conn, limit=2)["assessment_id"].tolist() == ["a3", "a2"]
+
+    def test_legacy_missing_table_returns_empty_canonical_df(self, tmp_path):
+        legacy = duckdb.connect(str(tmp_path / "no_diligence_table.db"))
+        try:
+            df = query_diligence_assessments(legacy)
+        finally:
+            legacy.close()
+
+        assert df.empty
+        assert list(df.columns) == [
+            "assessment_id",
+            "scorecard_id",
+            "scorecard_name",
+            "target_name",
+            "ticker",
+            "as_of_date",
+            "evaluator",
+            "weighted_score",
+            "verdict",
+            "critical_vetoes_json",
+            "results_json",
+            "quant_context_json",
+            "executive_summary",
+            "created_at",
+        ]
 
 
 

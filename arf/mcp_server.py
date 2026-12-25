@@ -24,7 +24,9 @@ import duckdb
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from arf.alerts import compute_weekly_delta
 from arf.config import load_universe
+from arf.db import query_diligence_assessments
 from arf.diligence import load_scorecards
 from arf.memo import (
     _clean_scalar,
@@ -157,6 +159,32 @@ class GetReplayAuditArgs(BaseModel):
 
 class ListDiligenceScorecardsArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class GetDiligenceAssessmentsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scorecard_id: str | None = None
+    ticker: str | None = None
+    verdict: Literal["GO", "CONDITIONAL", "NO_GO"] | None = None
+    limit: int = Field(default=20, ge=1, le=100)
+
+    @field_validator("scorecard_id", "ticker", "verdict", mode="before")
+    @classmethod
+    def _strip_blank_to_none(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped if stripped else None
+        return value
+
+
+class GetWeeklyDeltaArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    as_of_date: date | None = None
+    previous_as_of_date: date | None = None
+    min_arf_move: float = Field(default=10.0, ge=0.0, le=100.0, allow_inf_nan=False)
+    min_decile_move: int = Field(default=2, ge=1, le=9)
 
 
 def _open_readonly(db_path: Path) -> duckdb.DuckDBPyConnection:
@@ -297,6 +325,18 @@ class ARFMcPServer:
                 "(including 48-Hour Red-Flag Wrapper Audit and AI Biopharma Wet-Lab Diligence).",
                 ListDiligenceScorecardsArgs,
                 self._tool_list_diligence_scorecards,
+            ),
+            "get_diligence_assessments": (
+                "Query the append-only archive of completed diligence assessments with "
+                "verdicts, critical vetoes, criterion scores, and quantitative context.",
+                GetDiligenceAssessmentsArgs,
+                self._tool_get_diligence_assessments,
+            ),
+            "get_weekly_delta": (
+                "Compute the deterministic diff between two ARF snapshot dates: S-Flag "
+                "and Froth transitions, major score/decile movers, and core leg deltas.",
+                GetWeeklyDeltaArgs,
+                self._tool_get_weekly_delta,
             ),
         }
 
@@ -470,6 +510,50 @@ class ARFMcPServer:
             "count": len(scorecards),
             "scorecards": [card.model_dump(mode="json") for card in scorecards.values()],
         }
+
+    def _tool_get_diligence_assessments(
+        self, args: GetDiligenceAssessmentsArgs
+    ) -> dict[str, Any]:
+        conn = _open_readonly(self.db_path)
+        try:
+            df = query_diligence_assessments(
+                conn,
+                scorecard_id=args.scorecard_id,
+                ticker=args.ticker,
+                verdict=args.verdict,
+                limit=args.limit,
+            )
+        finally:
+            conn.close()
+
+        assessments: list[dict[str, object]] = []
+        for row in _clean_rows(df):
+            raw_vetoes = row.pop("critical_vetoes_json", None)
+            raw_results = row.pop("results_json", None)
+            raw_quant = row.pop("quant_context_json", None)
+            row["critical_vetoes"] = json.loads(raw_vetoes) if isinstance(raw_vetoes, str) else []
+            row["results"] = json.loads(raw_results) if isinstance(raw_results, str) else []
+            row["quant_context"] = json.loads(raw_quant) if isinstance(raw_quant, str) else {}
+            assessments.append(_sanitize_json(row))  # type: ignore[arg-type]
+
+        return {
+            "count": len(assessments),
+            "assessments": assessments,
+        }
+
+    def _tool_get_weekly_delta(self, args: GetWeeklyDeltaArgs) -> dict[str, Any]:
+        conn = _open_readonly(self.db_path)
+        try:
+            delta = compute_weekly_delta(
+                conn,
+                as_of=args.as_of_date,
+                previous_as_of=args.previous_as_of_date,
+                min_arf_move=args.min_arf_move,
+                min_decile_move=args.min_decile_move,
+            )
+        finally:
+            conn.close()
+        return _sanitize_json(delta.model_dump(mode="json"))  # type: ignore[return-value]
 
     # ── JSON-RPC 2.0 / MCP Protocol Dispatch ──────────────────────────────────
 

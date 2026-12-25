@@ -20,6 +20,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from arf.config import load_universe
 from arf.db import init_db
 from arf.diligence import DiligenceCriterion, DiligenceScorecard
+from arf.memo_render import (
+    DEFAULT_VALUE_CHAIN_PATH,
+    default_shock_scenarios,
+    render_flagship_memo_html,
+)
 
 
 class SkillTemplate(BaseModel):
@@ -176,7 +181,7 @@ def build_froth_solvency_matrix(
         FROM snapshots
         WHERE as_of_date = ?
           AND leg IN ('US', 'China')
-          AND COALESCE(cohort, 'core') = 'core'
+          AND COALESCE(cohort, 'core') IN ('core', 'newcomer')
         GROUP BY leg, froth, solvency_stress
         ORDER BY leg, froth DESC, solvency_stress DESC
         """,
@@ -280,6 +285,65 @@ def build_vertical_scurve_table(
     ).fetchdf()
 
 
+_FLAGGED_NAMES_COLUMNS = [
+    "ticker",
+    "name",
+    "leg",
+    "cohort",
+    "layer",
+    "arf",
+    "decile",
+    "froth_flag",
+    "solvency_stress_flag",
+    "roe",
+    "ps_ratio",
+    "net_debt_to_ebitda",
+    "interest_coverage",
+]
+
+
+def build_flagged_names_table(
+    conn: duckdb.DuckDBPyConnection,
+    as_of: date,
+) -> pd.DataFrame:
+    """Return US/China rows flagged for Froth or Solvency Stress."""
+
+    frame = conn.execute(
+        """
+        SELECT
+            ticker,
+            name,
+            leg,
+            COALESCE(cohort, 'core') AS cohort,
+            layer,
+            arf,
+            decile,
+            COALESCE(froth_flag, FALSE) AS froth_flag,
+            COALESCE(solvency_stress_flag, FALSE) AS solvency_stress_flag,
+            roe,
+            ps_ratio,
+            net_debt_to_ebitda,
+            interest_coverage
+        FROM snapshots
+        WHERE as_of_date = ?
+          AND leg IN ('US', 'China')
+          AND (
+              COALESCE(froth_flag, FALSE) = TRUE
+              OR COALESCE(solvency_stress_flag, FALSE) = TRUE
+          )
+        ORDER BY
+            COALESCE(solvency_stress_flag, FALSE) DESC,
+            COALESCE(froth_flag, FALSE) DESC,
+            arf DESC NULLS LAST,
+            ticker ASC
+        """,
+        [as_of],
+    ).fetchdf()
+    if frame.empty:
+        return pd.DataFrame(columns=_FLAGGED_NAMES_COLUMNS)
+    return frame[_FLAGGED_NAMES_COLUMNS]
+
+
 def build_value_chain_table(
     conn: duckdb.DuckDBPyConnection,
     as_of: date,
@@ -370,6 +434,11 @@ def export_memo_data_pack(
     as_of: date | None = None,
     universe_path: Path = Path("config/universe.yaml"),
     skills_path: Path = Path("config/skills"),
+    *,
+    emit_html: bool = True,
+    lang: Literal["en", "zh"] = "en",
+    include_tearsheet: bool = True,
+    value_chain_path: Path = DEFAULT_VALUE_CHAIN_PATH,
 ) -> dict[str, str]:
     """Export reproducible memo artifacts and return their paths."""
 
@@ -425,6 +494,27 @@ def export_memo_data_pack(
         encoding="utf-8",
     )
     paths["markdown"] = str(markdown_path)
+
+    if emit_html:
+        flagged_names = build_flagged_names_table(conn, resolved)
+        shock_scenarios = default_shock_scenarios(value_chain_path)
+        html_path = output_dir / f"{stem}_{lang}.html"
+        html_path.write_text(
+            render_flagship_memo_html(
+                resolved,
+                three_pole,
+                froth_solvency,
+                themes,
+                vertical_scurves,
+                value_chain,
+                flagged_names,
+                lang=lang,
+                include_tearsheet=include_tearsheet,
+                shock_scenarios=shock_scenarios,
+            ),
+            encoding="utf-8",
+        )
+        paths["html"] = str(html_path)
     return paths
 
 
@@ -437,6 +527,12 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=Path("reports/memo"))
     parser.add_argument("--universe", type=Path, default=Path("config/universe.yaml"))
     parser.add_argument("--skills", type=Path, default=Path("config/skills"))
+    parser.add_argument("--lang", choices=("en", "zh"), default="en")
+    parser.add_argument("--no-html", action="store_true")
+    parser.add_argument("--no-tearsheet", action="store_true")
+    parser.add_argument(
+        "--value-chain", type=Path, default=DEFAULT_VALUE_CHAIN_PATH
+    )
     args = parser.parse_args()
 
     conn = init_db(args.db)
@@ -447,6 +543,10 @@ def main() -> None:
             args.as_of,
             args.universe,
             args.skills,
+            emit_html=not args.no_html,
+            lang=args.lang,
+            include_tearsheet=not args.no_tearsheet,
+            value_chain_path=args.value_chain,
         )
     finally:
         conn.close()

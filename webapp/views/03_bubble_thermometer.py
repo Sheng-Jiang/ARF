@@ -1,4 +1,6 @@
 """泡沫温度计 — 跨快照的泡沫数量与D1个股历史趋势。"""
+import math
+
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -7,6 +9,44 @@ from plotly.subplots import make_subplots
 from webapp.data import load_snapshot, load_thermometer_series
 from webapp.mobile import inject_mobile_css, show_plotly
 from webapp.ui import render_research_synthesis, render_sidebar, tr
+
+
+def _is_true(val: object) -> bool:
+    """Safely coerce a nullable Pandas/DuckDB boolean (tolerating pd.NA/None)."""
+    try:
+        return bool(val) if pd.notna(val) else False
+    except (TypeError, ValueError):
+        return False
+
+
+def _fmt_int(val: object) -> str:
+    if val is None or pd.isna(val):
+        return "—"
+    return str(int(val))
+
+
+def _fmt_pct(val: object, decimals: int = 1, *, scale: float = 1.0) -> str:
+    if val is None or pd.isna(val):
+        return "—"
+    return f"{float(val) * scale:.{decimals}f}%"
+
+
+def _fmt_multiple(val: object, decimals: int = 1) -> str:
+    if val is None or pd.isna(val):
+        return "—"
+    num = float(val)
+    if math.isinf(num):
+        return "-∞" if num < 0 else "∞"
+    if math.isnan(num):
+        return "—"
+    return f"{num:.{decimals}f}×"
+
+
+def _fmt_text(val: object) -> str:
+    if val is None or pd.isna(val):
+        return "—"
+    text = str(val).strip()
+    return text if text else "—"
 
 st.set_page_config(
     page_title=tr("ARF — 泡沫温度计", "ARF — Bubble Thermometer"),
@@ -51,6 +91,7 @@ if thermo.empty:
     st.stop()
 
 # ── Chart 1: Froth Count Trend ────────────────────────────────────────────────
+has_sflag = "count_solvency_stress" in thermo.columns
 fig = go.Figure()
 
 if not us_thermo.empty:
@@ -75,6 +116,13 @@ if not us_thermo.empty:
         line=dict(color="#d62728", width=1, dash="dot"),
         marker=dict(size=4),
     ))
+    if has_sflag:
+        fig.add_trace(go.Scatter(
+            x=us_thermo["as_of_date"], y=us_thermo["count_solvency_stress"],
+            name=tr("美股·⚠ S-Flag", "US Leg · ⚠ S-Flag"), mode="lines+markers",
+            line=dict(color="#7c3aed", width=2.5),
+            marker=dict(size=7, symbol="diamond"),
+        ))
 
 if not cn_thermo.empty:
     # Absolute froth (no D1 restriction)
@@ -98,6 +146,13 @@ if not cn_thermo.empty:
         line=dict(color="#e6a817", width=1, dash="dot"),
         marker=dict(size=4),
     ))
+    if has_sflag:
+        fig.add_trace(go.Scatter(
+            x=cn_thermo["as_of_date"], y=cn_thermo["count_solvency_stress"],
+            name=tr("中股·⚠ S-Flag", "China Leg · ⚠ S-Flag"), mode="lines+markers",
+            line=dict(color="#0ea5e9", width=2.5),
+            marker=dict(size=7, symbol="diamond"),
+        ))
 
 fig.update_layout(
     xaxis_title=tr("日期", "Date"),
@@ -116,15 +171,31 @@ st.subheader(tr("ARF 绝对与相对泡沫个股数量趋势", "Trend in Absolut
 show_plotly(fig)
 
 st.markdown(tr("""
-**温度计图解读：**
-- **绝对泡沫数（实线）**：满足 `ROE < WACC` 且 `P/S > 25` 的个股数量。这是一个**绝对估值泡沫指标**，不受样本数量限制，能够真实反映全板块炒作的累积与出清程度（可从 0 一直“气球般膨胀”到整个板块的 16）。
-- **相对泡沫数（虚线）**：满足 D1（ARF ≥ 90）且 `ROE < WACC` 且 `P/S > 25` 的个股数量。受限于十分位定义，其最大值被锁死在板块覆盖数的 10%（即 2 只），作为相对拉伸的参考。
-- **ARF ≥ 90（点线）**：每天固定为板块前 10% 的股票（即 2 只），作为基准参考线。
+**温度计图解读（估值泡沫 vs 偿付压力双轨对照）：**
+
+| 维度 | ★ Froth（估值拉伸） | ⚠ S-Flag（2/3 Eco-Mesh 偿付压力） |
+| :--- | :--- | :--- |
+| **风险来源** | 估值倍数的叙事透支，盈利尚未匹配价格 | 资产负债表与现金流脆弱性（与估值高低无关） |
+| **触发规则** | `ROE < WACC`（美股 10% / 中股 12%）且 `P/S > 25`（相对版再加 `D1` / `ARF ≥ 90`） | 满足任意 **2/3**：`净债务/EBITDA > 4.5×`、`营业利润/利息支出 < 2.0×`、`FCF < 0` 且总债务 `> $5B`（或重大表外 SPV/RVG 压力） |
+| **图中线型** | 红/黄实线（绝对★）、虚线（相对 D1） | 紫（美股）/ 天蓝（中股）实线 + 菱形标记 |
+| **组合含义** | 仅有 ★ 多为股权融资驱动的高估值炒作 | 仅有 ⚠ 为低估值高杠杆承压；**★ + ⚠ 同时触发**为最高脆弱度 |
+
+- **绝对泡沫数（红/黄实线）**：不受样本数量限制，真实反映全板块估值炒作的累积与出清程度。
+- **相对泡沫数（红/黄虚线）**：受十分位定义限制（D1 占板块 10%），作为相对拉伸参考。
+- **ARF ≥ 90（红/黄点线）**：每天固定为板块前 10% 的基准参考线。
 """, """
-**Reading the thermometer:**
-- **Absolute froth count (solid line)**: number of stocks satisfying `ROE < WACC` and `P/S > 25`. This is an **absolute valuation-froth gauge** that is not constrained by sample size and genuinely reflects the build-up and clearing of speculative excess across the whole leg (it can "balloon" from 0 all the way to 16 for the entire leg).
-- **Relative froth count (dashed line)**: number of stocks satisfying D1 (ARF ≥ 90) AND `ROE < WACC` AND `P/S > 25`. Bounded by the decile definition, its maximum is locked at 10% of the leg's coverage (i.e. 2 stocks), serving as a relative stretch reference.
-- **ARF ≥ 90 (dotted line)**: always the top 10% of the leg (i.e. 2 stocks) each day, as a baseline reference line.
+**Reading the thermometer (valuation stretch vs solvency stress side by side):**
+
+| Dimension | ★ Froth (Valuation Stretch) | ⚠ S-Flag (2-of-3 Eco-Mesh Solvency Stress) |
+| :--- | :--- | :--- |
+| **Risk source** | Multiple expansion running ahead of current profitability | Balance-sheet and funding fragility (independent of valuation) |
+| **Trigger rule** | `ROE < WACC` (10% US / 12% China) AND `P/S > 25` (relative adds `D1` / `ARF ≥ 90`) | Any **2 of 3**: `Net Debt/EBITDA > 4.5×`, `Operating Income/Interest Expense < 2.0×`, or `FCF < 0` with debt `> $5B` (or material off-balance-sheet SPV/RVG stress) |
+| **Plot style** | Red/gold solid (absolute ★) and dashed (relative D1) | Purple (US) / sky-blue (China) solid line with diamond markers |
+| **Combined signal** | ★ only signals equity-funded narrative stretch | ⚠ only signals cheap-but-leveraged stress; **★ + ⚠ together** marks peak fragility |
+
+- **Absolute froth count (red/gold solid line)**: unconstrained by sample size, capturing true build-up and clearing of valuation excess across each leg.
+- **Relative froth count (red/gold dashed line)**: capped by the D1 decile definition (top 10% of the leg), serving as a relative stretch reference.
+- **ARF ≥ 90 (red/gold dotted line)**: baseline reference line equal to the top 10% of each leg.
 """))
 
 st.divider()
@@ -198,13 +269,29 @@ if len(dates) >= 2:
     st.subheader(tr(f"周度变化：{prior_dt} → {latest_dt}", f"Week-over-Week Change: {prior_dt} → {latest_dt}"))
     
     def _delta_int(cur: pd.Series, prv: pd.Series | None, col: str) -> str:
-        if prv is None or col not in prv or pd.isna(prv[col]) or pd.isna(cur[col]):
+        if (
+            prv is None
+            or col not in cur
+            or col not in prv
+            or cur[col] is None
+            or prv[col] is None
+            or pd.isna(cur[col])
+            or pd.isna(prv[col])
+        ):
             return "—"
         diff = int(cur[col]) - int(prv[col])
         return f"+{diff}" if diff > 0 else str(diff)
 
     def _delta_float(cur: pd.Series, prv: pd.Series | None, col: str) -> str:
-        if prv is None or col not in prv or pd.isna(prv[col]) or pd.isna(cur[col]):
+        if (
+            prv is None
+            or col not in cur
+            or col not in prv
+            or cur[col] is None
+            or prv[col] is None
+            or pd.isna(cur[col])
+            or pd.isna(prv[col])
+        ):
             return "—"
         diff = float(cur[col]) - float(prv[col])
         return f"+{diff:.2f}%" if diff > 0 else f"{diff:.2f}%"
@@ -215,6 +302,8 @@ if len(dates) >= 2:
         "absolute_delta": tr("绝对泡沫变化", "Absolute Froth Δ"),
         "relative": tr("相对泡沫数 (D1)", "Relative Froth (D1)"),
         "relative_delta": tr("相对泡沫变化", "Relative Froth Δ"),
+        "sflag": tr("⚠ S-Flag", "⚠ S-Flag"),
+        "sflag_delta": tr("⚠ S-Flag Δ", "⚠ S-Flag Δ"),
         "ev_pct": tr("EV/Sales历史分位数中位数", "Median EV/Sales Percentile"),
         "ev_delta": tr("分位数变化", "Percentile Δ"),
         "gap": tr("隐含增长差值中位数", "Median Implied Growth Gap"),
@@ -235,18 +324,24 @@ if len(dates) >= 2:
         cur = l_row.iloc[0]
         prv = p_row.iloc[0] if not p_row.empty else None
 
-        delta_rows.append({
+        row_dict = {
             delta_cols["leg"]: leg_label,
-            delta_cols["absolute"]: int(cur["count_absolute_froth"]),
+            delta_cols["absolute"]: _fmt_int(cur.get("count_absolute_froth")),
             delta_cols["absolute_delta"]: _delta_int(cur, prv, "count_absolute_froth"),
-            delta_cols["relative"]: int(cur["count_froth"]),
+            delta_cols["relative"]: _fmt_int(cur.get("count_froth")),
             delta_cols["relative_delta"]: _delta_int(cur, prv, "count_froth"),
-            delta_cols["ev_pct"]: f"{cur['median_ev_sales_pct']:.1f}%",
+        }
+        if has_sflag:
+            row_dict[delta_cols["sflag"]] = _fmt_int(cur.get("count_solvency_stress"))
+            row_dict[delta_cols["sflag_delta"]] = _delta_int(cur, prv, "count_solvency_stress")
+        row_dict.update({
+            delta_cols["ev_pct"]: _fmt_pct(cur.get("median_ev_sales_pct"), 1),
             delta_cols["ev_delta"]: _delta_float(cur, prv, "median_ev_sales_pct"),
-            delta_cols["gap"]: f"{cur['median_growth_gap_pct']:.2f}%",
+            delta_cols["gap"]: _fmt_pct(cur.get("median_growth_gap_pct"), 2),
             delta_cols["gap_delta"]: _delta_float(cur, prv, "median_growth_gap_pct"),
-            delta_cols["coverage"]: int(cur["total"]),
+            delta_cols["coverage"]: _fmt_int(cur.get("total")),
         })
+        delta_rows.append(row_dict)
 
     if delta_rows:
         st.dataframe(pd.DataFrame(delta_rows), hide_index=True, use_container_width=True)
@@ -262,6 +357,92 @@ st.divider()
 
 if as_of is not None:
     snapshot_df = load_snapshot(as_of)
-    scored = snapshot_df[snapshot_df["leg"].isin(["US", "China"])]
+    scored = (
+        snapshot_df[snapshot_df["leg"].isin(["US", "China"])].copy()
+        if not snapshot_df.empty and "leg" in snapshot_df.columns
+        else pd.DataFrame()
+    )
+
+    # ── Active Flag Spotlight ─────────────────────────────────────────────────
+    st.subheader(tr("★ Froth 与 ⚠ S-Flag 当前触发聚焦", "★ Froth & ⚠ S-Flag Active Spotlight"))
+    st.caption(
+        tr(
+            "口径说明：本表同时列出**核心池与新晋池（Core + Newcomer）**已评分个股；"
+            "上方图 1 趋势线仅追踪**核心池（Core only）**，以保持历史可比性。",
+            "Scope: this spotlight lists both **Core + Newcomer** scored names; "
+            "Chart 1 trends track **Core only** for historical comparability.",
+        )
+    )
+    if scored.empty:
+        flagged = pd.DataFrame()
+    else:
+        froth_mask = (
+            scored["froth_flag"].map(_is_true)
+            if "froth_flag" in scored.columns
+            else pd.Series(False, index=scored.index, dtype=bool)
+        )
+        sflag_mask = (
+            scored["solvency_stress_flag"].map(_is_true)
+            if "solvency_stress_flag" in scored.columns
+            else pd.Series(False, index=scored.index, dtype=bool)
+        )
+        flagged = scored[froth_mask | sflag_mask].copy()
+
+    if flagged.empty:
+        st.info(
+            tr(
+                f"{as_of} 无美股/中股个股触发 ★ Froth 或 ⚠ S-Flag。",
+                f"No US or China names are flagged with ★ Froth or ⚠ S-Flag on {as_of}.",
+            )
+        )
+    else:
+        flagged["_is_froth"] = (
+            flagged["froth_flag"].map(_is_true)
+            if "froth_flag" in flagged.columns
+            else False
+        )
+        flagged["_is_sflag"] = (
+            flagged["solvency_stress_flag"].map(_is_true)
+            if "solvency_stress_flag" in flagged.columns
+            else False
+        )
+        flagged["_priority"] = [
+            0 if (f and s) else (1 if s else 2)
+            for f, s in zip(flagged["_is_froth"], flagged["_is_sflag"], strict=True)
+        ]
+        sort_cols = ["_priority", "leg"]
+        if "decile" in flagged.columns:
+            sort_cols.append("decile")
+        if "ticker" in flagged.columns:
+            sort_cols.append("ticker")
+        flagged = flagged.sort_values(sort_cols, na_position="last")
+
+        spotlight_rows = []
+        for _, r in flagged.iterrows():
+            flag_parts = []
+            if _is_true(r.get("_is_froth")):
+                flag_parts.append(tr("★ 泡沫", "★ Froth"))
+            if _is_true(r.get("_is_sflag")):
+                flag_parts.append("⚠ S-Flag")
+            dec_val = r.get("decile")
+            dec_str = f"D{int(dec_val)}" if dec_val is not None and pd.notna(dec_val) else "—"
+            cohort_text = _fmt_text(r.get("cohort"))
+            cohort_str = "core" if cohort_text == "—" else cohort_text
+            spotlight_rows.append({
+                tr("代码", "Ticker"): _fmt_text(r.get("ticker")),
+                tr("名称", "Name"): _fmt_text(r.get("name")),
+                tr("板块", "Leg"): _fmt_text(r.get("leg")),
+                tr("分组", "Cohort"): cohort_str,
+                tr("层级", "Layer"): _fmt_text(r.get("layer")),
+                tr("十分位", "Decile"): dec_str,
+                tr("标识", "Flags"): " · ".join(flag_parts),
+                "ROE": _fmt_pct(r.get("roe"), 1, scale=100.0),
+                "P/S": _fmt_multiple(r.get("ps_ratio"), 1),
+                tr("净债务/EBITDA", "Net Debt/EBITDA"): _fmt_multiple(r.get("net_debt_to_ebitda"), 2),
+                tr("利息覆盖", "Interest Coverage"): _fmt_multiple(r.get("interest_coverage"), 2),
+            })
+        st.dataframe(pd.DataFrame(spotlight_rows), hide_index=True, use_container_width=True)
+
+    st.divider()
     render_research_synthesis(scored, as_of)
 

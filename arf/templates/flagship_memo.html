@@ -1,0 +1,1026 @@
+<!DOCTYPE html>
+<html lang="{{ html_lang }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ labels.doc_title }} — {{ as_of }}</title>
+<style>
+  :root {
+    --ink: #0f172a;
+    --ink-2: #1e293b;
+    --ink-muted: #475569;
+    --ink-subtle: #64748b;
+    --navy: #1e3a5f;
+    --navy-soft: #eff4f9;
+    --border: #cbd5e1;
+    --border-light: #e2e8f0;
+    --bg-page: #f1f5f9;
+    --bg-sheet: #ffffff;
+    --bg-tint: #f8fafc;
+    --froth: #b91c1c;
+    --froth-bg: #fef2f2;
+    --froth-border: #fecaca;
+    --sflag: #6d28d9;
+    --sflag-bg: #f5f3ff;
+    --sflag-border: #ddd6fe;
+    --pos: #0f766e;
+    --pos-bg: #f0fdfa;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --font-serif: Georgia, "Times New Roman", "Songti SC", "STSong", serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    color: var(--ink);
+    background: var(--bg-page);
+    line-height: 1.5;
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sheet {
+    max-width: 1080px;
+    margin: 24px auto;
+    background: var(--bg-sheet);
+    border: 1px solid var(--border);
+    box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
+    padding: 40px 48px 36px;
+  }
+
+  /* ── Masthead ── */
+  .masthead {
+    border-top: 4px solid var(--navy);
+    border-bottom: 1.5px solid var(--navy);
+    padding: 18px 0 20px;
+    margin-bottom: 24px;
+  }
+
+  .masthead-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--navy);
+  }
+
+  .date-pill {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--navy);
+    background: var(--navy-soft);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 3px 9px;
+  }
+
+  .masthead h1 {
+    font-family: var(--font-serif);
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1.24;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+    margin-bottom: 8px;
+  }
+
+  .masthead-sub {
+    font-size: 12.5px;
+    color: var(--ink-muted);
+    max-width: 820px;
+  }
+
+  /* ── KPI Strip ── */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 28px;
+  }
+
+  .kpi-card {
+    background: var(--bg-tint);
+    border: 1px solid var(--border-light);
+    border-left: 3px solid var(--navy);
+    border-radius: 2px;
+    padding: 12px 14px;
+  }
+
+  .kpi-card.tone-froth {
+    border-left-color: var(--froth);
+    background: var(--froth-bg);
+    border-color: var(--froth-border);
+  }
+
+  .kpi-card.tone-sflag {
+    border-left-color: var(--sflag);
+    background: var(--sflag-bg);
+    border-color: var(--sflag-border);
+  }
+
+  .kpi-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink-subtle);
+    margin-bottom: 4px;
+  }
+
+  .kpi-value {
+    font-family: var(--font-mono);
+    font-size: 24px;
+    font-weight: 700;
+    color: var(--ink);
+    line-height: 1.15;
+  }
+
+  .kpi-card.tone-froth .kpi-value {
+    color: var(--froth);
+  }
+
+  .kpi-card.tone-sflag .kpi-value {
+    color: var(--sflag);
+  }
+
+  /* ── Sections ── */
+  section {
+    margin-bottom: 26px;
+  }
+
+  .section-header {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    border-bottom: 1.5px solid var(--ink-2);
+    padding-bottom: 5px;
+    margin-bottom: 12px;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .section-num {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--navy);
+    background: var(--navy-soft);
+    border: 1px solid var(--border);
+    padding: 1px 6px;
+    border-radius: 2px;
+  }
+
+  h2 {
+    font-family: var(--font-serif);
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: -0.005em;
+  }
+
+  h3 {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--navy);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin: 14px 0 8px;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .section-note {
+    font-size: 12px;
+    color: var(--ink-muted);
+    margin-bottom: 10px;
+  }
+
+  /* ── Tables ── */
+  .table-wrap {
+    overflow-x: auto;
+    margin-bottom: 10px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.5px;
+  }
+
+  thead th {
+    background: var(--navy);
+    color: #ffffff;
+    font-weight: 600;
+    text-align: left;
+    padding: 7px 8px;
+    font-size: 10.5px;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+    border-bottom: 2px solid var(--ink);
+  }
+
+  thead th.num,
+  tbody td.num {
+    text-align: right;
+    font-family: var(--font-mono);
+  }
+
+  thead th.center,
+  tbody td.center {
+    text-align: center;
+  }
+
+  tbody td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border-light);
+    color: var(--ink-2);
+    vertical-align: middle;
+  }
+
+  tbody tr:nth-child(even) {
+    background: var(--bg-tint);
+  }
+
+  tbody tr.row-flagged {
+    background: #fffafb;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+  }
+
+  .ticker-cell {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: var(--navy);
+    white-space: nowrap;
+  }
+
+  .empty-state {
+    padding: 12px 14px;
+    background: var(--bg-tint);
+    border: 1px dashed var(--border);
+    color: var(--ink-muted);
+    font-size: 12px;
+    font-style: italic;
+    border-radius: 2px;
+    margin-bottom: 10px;
+  }
+
+  /* ── Pill Badges ── */
+  .badge-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+  }
+
+  .pill {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+    letter-spacing: 0.02em;
+    border: 1px solid transparent;
+  }
+
+  .pill-froth {
+    color: var(--froth);
+    background: var(--froth-bg);
+    border-color: var(--froth-border);
+  }
+
+  .pill-sflag {
+    color: var(--sflag);
+    background: var(--sflag-bg);
+    border-color: var(--sflag-border);
+  }
+
+  .pill-neutral {
+    color: var(--ink-muted);
+    background: var(--bg-tint);
+    border-color: var(--border);
+  }
+
+  .pill-leg {
+    font-family: var(--font-mono);
+    color: var(--navy);
+    background: var(--navy-soft);
+    border-color: var(--border);
+  }
+
+  /* ── Two-column layout ── */
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: start;
+  }
+
+  /* ── Shock Scenarios ── */
+  .scenario-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  .scenario-card {
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--navy);
+    background: var(--bg-sheet);
+    padding: 14px 16px;
+    border-radius: 2px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .scenario-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--ink);
+    margin-bottom: 4px;
+  }
+
+  .scenario-desc {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    margin-bottom: 10px;
+  }
+
+  .scenario-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .bar-track {
+    width: 100%;
+    max-width: 120px;
+    height: 8px;
+    background: var(--border-light);
+    border-radius: 2px;
+    overflow: hidden;
+    display: inline-block;
+    vertical-align: middle;
+  }
+
+  .bar-fill {
+    height: 100%;
+    display: block;
+    border-radius: 2px;
+  }
+
+  .bar-fill.neg {
+    background: var(--froth);
+  }
+
+  .bar-fill.pos {
+    background: var(--pos);
+  }
+
+  .bar-fill.neutral {
+    background: var(--ink-subtle);
+  }
+
+  .impact-neg {
+    color: var(--froth);
+    font-weight: 600;
+  }
+
+  .impact-pos {
+    color: var(--pos);
+    font-weight: 600;
+  }
+
+  .impact-neutral {
+    color: var(--ink-subtle);
+    font-weight: 400;
+  }
+
+  /* ── Tear-Sheet (Page 2 / Last Page) ── */
+  .tearsheet {
+    border-top: 4px solid var(--navy);
+    padding-top: 18px;
+    margin-top: 28px;
+  }
+
+  .offer-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin: 14px 0 18px;
+  }
+
+  .offer-card {
+    border: 1px solid var(--border);
+    background: var(--bg-tint);
+    border-radius: 2px;
+    padding: 16px 16px 14px;
+    display: flex;
+    flex-direction: column;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .offer-card.featured {
+    border-color: var(--navy);
+    border-top: 3px solid var(--navy);
+    background: var(--navy-soft);
+  }
+
+  .offer-tier {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--navy);
+    margin-bottom: 6px;
+  }
+
+  .offer-name {
+    font-family: var(--font-serif);
+    font-size: 15.5px;
+    font-weight: 700;
+    color: var(--ink);
+    line-height: 1.25;
+    margin-bottom: 8px;
+  }
+
+  .offer-price {
+    font-family: var(--font-mono);
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--navy);
+    padding: 6px 0;
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 10px;
+  }
+
+  .offer-list {
+    list-style: none;
+    font-size: 11.5px;
+    color: var(--ink-2);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    flex: 1;
+  }
+
+  .offer-list li::before {
+    content: "▪ ";
+    color: var(--navy);
+    font-weight: 700;
+  }
+
+  .offer-sla {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--ink-muted);
+  }
+
+  .governance-box {
+    border: 1.5px solid var(--navy);
+    background: var(--navy-soft);
+    border-radius: 2px;
+    padding: 14px 16px;
+    margin-bottom: 16px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .governance-title {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--navy);
+    margin-bottom: 6px;
+  }
+
+  .governance-box p {
+    font-size: 12px;
+    color: var(--ink-2);
+    margin-bottom: 6px;
+  }
+
+  .governance-box p:last-child {
+    margin-bottom: 0;
+  }
+
+  .gate-table td {
+    font-size: 11px;
+  }
+
+  /* ── Footer ── */
+  .footer {
+    margin-top: 24px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    font-size: 10.5px;
+    color: var(--ink-subtle);
+    flex-wrap: wrap;
+  }
+
+  /* ── Print-to-PDF rules ── */
+  .page-break-before {
+    page-break-before: always;
+    break-before: page;
+  }
+
+  @page {
+    size: A4 portrait;
+    margin: 12mm 12mm 14mm;
+  }
+
+  @media print {
+    body {
+      background: #ffffff;
+      font-size: 11px;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    .sheet {
+      max-width: none;
+      margin: 0;
+      border: none;
+      box-shadow: none;
+      padding: 0;
+    }
+
+    .kpi-grid {
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+
+    .kpi-value {
+      font-size: 20px;
+    }
+
+    section {
+      margin-bottom: 18px;
+    }
+
+    .section-header,
+    h2,
+    h3 {
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    .table-wrap,
+    .scenario-card,
+    .offer-card,
+    .governance-box,
+    .kpi-card,
+    tr {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .tearsheet {
+      margin-top: 0;
+      padding-top: 10px;
+    }
+
+    thead {
+      display: table-header-group;
+    }
+
+    .offer-grid {
+      gap: 10px;
+    }
+  }
+
+  @media (max-width: 820px) {
+    .sheet {
+      padding: 20px 16px;
+      margin: 0;
+      border: none;
+    }
+    .kpi-grid,
+    .grid-2,
+    .scenario-grid,
+    .offer-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="sheet">
+
+  <!-- ═══ HEADER ═══ -->
+  <header class="masthead">
+    <div class="masthead-meta">
+      <span class="eyebrow">{{ labels.eyebrow }}</span>
+      <span class="date-pill">{{ labels.snapshot_date }}: {{ as_of }}</span>
+    </div>
+    <h1>{{ labels.doc_title }}</h1>
+    <p class="masthead-sub">{{ labels.doc_subtitle }}</p>
+  </header>
+
+  <!-- ═══ KPI CARDS ═══ -->
+  <div class="kpi-grid">
+    {% for kpi in kpis %}
+    <div class="kpi-card{% if kpi.tone == 'froth' %} tone-froth{% elif kpi.tone == 'sflag' %} tone-sflag{% endif %}">
+      <div class="kpi-label">{{ kpi.label }}</div>
+      <div class="kpi-value">{{ kpi.value }}</div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <!-- ═══ SECTION 1: 3-POLE COMPARISON ═══ -->
+  <section id="three-pole">
+    <div class="section-header">
+      <span class="section-num">01</span>
+      <h2>{{ labels.s1_title }}</h2>
+    </div>
+    <p class="section-note">{{ labels.s1_note }}</p>
+    {% if three_pole_rows %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>{{ labels.col_leg }}</th>
+            <th>{{ labels.col_cohort }}</th>
+            <th class="num">{{ labels.col_count }}</th>
+            <th class="num">{{ labels.col_median_arf }}</th>
+            <th class="num">{{ labels.col_median_v }}</th>
+            <th class="num">{{ labels.col_median_e }}</th>
+            <th class="num">{{ labels.col_froth_count }}</th>
+            <th class="num">{{ labels.col_sflag_count }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in three_pole_rows %}
+          <tr>
+            <td><span class="pill pill-leg">{{ row.leg }}</span></td>
+            <td>{{ row.cohort }}</td>
+            <td class="num">{{ row.company_count }}</td>
+            <td class="num">{{ row.median_arf }}</td>
+            <td class="num">{{ row.median_v_score }}</td>
+            <td class="num">{{ row.median_e_score }}</td>
+            <td class="num">{{ row.froth_count }}</td>
+            <td class="num">{{ row.s_flag_count }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty-state">{{ labels.empty_rows }}</div>
+    {% endif %}
+  </section>
+
+  <!-- ═══ SECTION 2: FROTH VS. S-FLAG MATRIX + ACTIVE FLAGGED NAMES ═══ -->
+  <section id="risk-matrix">
+    <div class="section-header">
+      <span class="section-num">02</span>
+      <h2>{{ labels.s2_title }}</h2>
+    </div>
+    <p class="section-note">{{ labels.s2_note }}</p>
+
+    <h3>{{ labels.s2_matrix_title }}</h3>
+    {% if froth_solvency_rows %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>{{ labels.col_leg }}</th>
+            <th class="center">{{ labels.badge_froth }}</th>
+            <th class="center">{{ labels.badge_sflag }}</th>
+            <th class="num">{{ labels.col_count }}</th>
+            <th class="num">{{ labels.col_median_arf }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in froth_solvency_rows %}
+          <tr>
+            <td><span class="pill pill-leg">{{ row.leg }}</span></td>
+            <td class="center">
+              {% if row.froth %}<span class="pill pill-froth">{{ labels.yes }}</span>{% else %}<span class="pill pill-neutral">{{ labels.no }}</span>{% endif %}
+            </td>
+            <td class="center">
+              {% if row.solvency_stress %}<span class="pill pill-sflag">{{ labels.yes }}</span>{% else %}<span class="pill pill-neutral">{{ labels.no }}</span>{% endif %}
+            </td>
+            <td class="num">{{ row.company_count }}</td>
+            <td class="num">{{ row.median_arf }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty-state">{{ labels.empty_rows }}</div>
+    {% endif %}
+
+    <h3>{{ labels.s2_flagged_title }}</h3>
+    {% if flagged_rows %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>{{ labels.col_ticker }}</th>
+            <th>{{ labels.col_name }}</th>
+            <th>{{ labels.col_leg }}</th>
+            <th>{{ labels.col_cohort }}</th>
+            <th class="center">{{ labels.col_layer }}</th>
+            <th class="num">{{ labels.col_arf }}</th>
+            <th class="center">{{ labels.col_decile }}</th>
+            <th>{{ labels.col_flags }}</th>
+            <th class="num">{{ labels.col_roe }}</th>
+            <th class="num">{{ labels.col_ps }}</th>
+            <th class="num">{{ labels.col_nd_ebitda }}</th>
+            <th class="num">{{ labels.col_icov }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in flagged_rows %}
+          <tr class="row-flagged">
+            <td class="ticker-cell">{{ row.ticker }}</td>
+            <td>{{ row.name }}</td>
+            <td><span class="pill pill-leg">{{ row.leg }}</span></td>
+            <td>{{ row.cohort }}</td>
+            <td class="center mono">{{ row.layer }}</td>
+            <td class="num">{{ row.arf }}</td>
+            <td class="center mono">{{ row.decile }}</td>
+            <td>
+              <span class="badge-group">
+                {% if row.froth_flag %}<span class="pill pill-froth">{{ labels.badge_froth }}</span>{% endif %}
+                {% if row.solvency_stress_flag %}<span class="pill pill-sflag">{{ labels.badge_sflag }}</span>{% endif %}
+              </span>
+            </td>
+            <td class="num">{{ row.roe }}</td>
+            <td class="num">{{ row.ps_ratio }}</td>
+            <td class="num">{{ row.net_debt_to_ebitda }}</td>
+            <td class="num">{{ row.interest_coverage }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty-state">{{ labels.empty_flagged }}</div>
+    {% endif %}
+  </section>
+
+  <!-- ═══ SECTION 3: THEME COHORTS & 5-LAYER VERTICAL S-CURVES ═══ -->
+  <section id="themes-scurves">
+    <div class="section-header">
+      <span class="section-num">03</span>
+      <h2>{{ labels.s3_title }}</h2>
+    </div>
+    <p class="section-note">{{ labels.s3_note }}</p>
+
+    <h3>{{ labels.s3_themes_title }}</h3>
+    {% if theme_rows %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>{{ labels.col_theme }}</th>
+            <th>{{ labels.col_leg }}</th>
+            <th class="num">{{ labels.col_count }}</th>
+            <th class="num">{{ labels.col_median_arf }}</th>
+            <th class="num">{{ labels.col_sflag_count }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in theme_rows %}
+          <tr>
+            <td class="mono">{{ row.theme }}</td>
+            <td><span class="pill pill-leg">{{ row.leg }}</span></td>
+            <td class="num">{{ row.company_count }}</td>
+            <td class="num">{{ row.median_arf }}</td>
+            <td class="num">{{ row.s_flag_count }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty-state">{{ labels.empty_themes }}</div>
+    {% endif %}
+
+    <h3>{{ labels.s3_scurves_title }}</h3>
+    {% if scurve_rows %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>{{ labels.col_leg }}</th>
+            <th class="center">{{ labels.col_layer }}</th>
+            <th class="num">{{ labels.col_count }}</th>
+            <th class="num">{{ labels.col_median_arf }}</th>
+            <th class="num">{{ labels.col_rev_cagr }}</th>
+            <th class="num">{{ labels.col_fcf_usd }}</th>
+            <th class="num">{{ labels.col_froth_count }}</th>
+            <th class="num">{{ labels.col_sflag_count }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in scurve_rows %}
+          <tr>
+            <td><span class="pill pill-leg">{{ row.leg }}</span></td>
+            <td class="center mono">{{ row.layer }}</td>
+            <td class="num">{{ row.company_count }}</td>
+            <td class="num">{{ row.median_arf }}</td>
+            <td class="num">{{ row.median_revenue_3yr_cagr }}</td>
+            <td class="num">{{ row.median_free_cash_flow_usd }}</td>
+            <td class="num">{{ row.froth_count }}</td>
+            <td class="num">{{ row.s_flag_count }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty-state">{{ labels.empty_rows }}</div>
+    {% endif %}
+
+    {% if value_chain_rows %}
+    <h3>{{ labels.s3_vc_title }}</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>{{ labels.col_leg }}</th>
+            <th class="center">{{ labels.col_layer }}</th>
+            <th>{{ labels.col_layer_name }}</th>
+            <th class="num">{{ labels.col_mcap_usd }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in value_chain_rows %}
+          <tr>
+            <td><span class="pill pill-leg">{{ row.leg }}</span></td>
+            <td class="center mono">{{ row.layer }}</td>
+            <td>{{ row.layer_name }}</td>
+            <td class="num">{{ row.market_cap_usd }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- ═══ SECTION 4: DETERMINISTIC 3-POLE CAUSAL SHOCK SCENARIOS ═══ -->
+  <section id="shock-scenarios">
+    <div class="section-header">
+      <span class="section-num">04</span>
+      <h2>{{ labels.s4_title }}</h2>
+    </div>
+    <p class="section-note">{{ labels.s4_note }}</p>
+
+    {% if shock_scenarios %}
+    <div class="scenario-grid">
+      {% for sc in shock_scenarios %}
+      <div class="scenario-card">
+        <div class="scenario-title">{{ sc.title }}</div>
+        <div class="scenario-meta">
+          <span class="pill pill-leg">{{ sc.source }}</span>
+          <span class="pill pill-froth">{{ sc.magnitude_fmt }}</span>
+          <span class="pill pill-neutral">{{ sc.direction_label }}</span>
+          <span class="pill pill-neutral">{{ sc.horizon_months }}{{ labels.months_unit }}</span>
+          <span class="pill pill-neutral">{{ labels.affected_nodes }}: {{ sc.affected_nodes }}</span>
+        </div>
+        <p class="scenario-desc">{{ sc.description }}</p>
+        {% if sc.rows %}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="center">{{ labels.col_month }}</th>
+                <th>{{ labels.col_node }}</th>
+                <th class="num">{{ labels.col_impact }}</th>
+                <th>{{ labels.col_magnitude }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for r in sc.rows %}
+              <tr>
+                <td class="center mono">{{ r.month_fmt }}</td>
+                <td class="mono">{{ r.node }}</td>
+                <td class="num {{ r.impact_class }}">{{ r.impact_fmt }}</td>
+                <td>
+                  <span class="bar-track">
+                    <span class="bar-fill {{ r.bar_class }}" style="width: {{ r.bar_width_pct }}%;"></span>
+                  </span>
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% else %}
+        <div class="empty-state">{{ labels.empty_rows }}</div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty-state">{{ labels.empty_shocks }}</div>
+    {% endif %}
+  </section>
+
+  <!-- ═══ SECTION 5: 1-PAGE ADVISORY & TECHNICAL DD TEAR-SHEET ═══ -->
+  {% if include_tearsheet %}
+  <section id="advisory-tearsheet" class="tearsheet page-break-before">
+    <div class="masthead" style="margin-bottom: 16px;">
+      <div class="masthead-meta">
+        <span class="eyebrow">{{ labels.s5_eyebrow }}</span>
+        <span class="date-pill">{{ labels.snapshot_date }}: {{ as_of }}</span>
+      </div>
+      <h2 style="font-family: var(--font-serif); font-size: 22px; margin-bottom: 4px;">{{ labels.s5_title }}</h2>
+      <p class="masthead-sub">{{ labels.s5_subtitle }}</p>
+    </div>
+
+    <div class="offer-grid">
+      {% for offer in tearsheet_offers %}
+      <div class="offer-card{% if offer.featured %} featured{% endif %}">
+        <div class="offer-tier">{{ offer.tier }}</div>
+        <div class="offer-name">{{ offer.name }}</div>
+        <div class="offer-price">{{ offer.price }}</div>
+        <ul class="offer-list">
+          {% for bullet in offer.bullets %}
+          <li>{{ bullet }}</li>
+          {% endfor %}
+        </ul>
+        <div class="offer-sla">{{ offer.sla }}</div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="governance-box">
+      <div class="governance-title">{{ labels.gov_title }}</div>
+      <p>{{ labels.gov_body_1 }}</p>
+      <p>{{ labels.gov_body_2 }}</p>
+    </div>
+
+    <h3>{{ labels.gate_table_title }}</h3>
+    <div class="table-wrap">
+      <table class="gate-table">
+        <thead>
+          <tr>
+            <th>{{ labels.col_gate }}</th>
+            <th>{{ labels.col_rule }}</th>
+            <th>{{ labels.col_action }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for gate in governance_gates %}
+          <tr>
+            <td class="mono" style="font-weight: 700; white-space: nowrap;">{{ gate.name }}</td>
+            <td class="mono">{{ gate.rule }}</td>
+            <td>{{ gate.action }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
+
+  <!-- ═══ FOOTER ═══ -->
+  <footer class="footer">
+    <span>{{ labels.footer_left }}</span>
+    <span>{{ labels.footer_right }}</span>
+  </footer>
+
+</div>
+</body>
+</html>
