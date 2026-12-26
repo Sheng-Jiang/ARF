@@ -327,6 +327,7 @@ def build_flagged_names_table(
         FROM snapshots
         WHERE as_of_date = ?
           AND leg IN ('US', 'China')
+          AND COALESCE(cohort, 'core') IN ('core', 'newcomer')
           AND (
               COALESCE(froth_flag, FALSE) = TRUE
               OR COALESCE(solvency_stress_flag, FALSE) = TRUE
