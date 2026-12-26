@@ -74,9 +74,14 @@ if as_of is None:
 is_en = get_current_lang() == "en"
 
 df = load_snapshot(as_of)
-us = df[df["leg"] == "US"]
-china = df[df["leg"] == "China"]
-scored_df = df[df["leg"].isin(["US", "China"])]
+pool_df = (
+    df[df["cohort"].fillna("core").isin(["core", "newcomer"])]
+    if "cohort" in df.columns
+    else df
+)
+us = pool_df[pool_df["leg"] == "US"]
+china = pool_df[pool_df["leg"] == "China"]
+scored_df = pool_df[pool_df["leg"].isin(["US", "China"])]
 
 _cov = coverage_report(scored_df, as_of=as_of, lang="en" if is_en else "zh")
 _cal = calibration_check(scored_df, as_of=as_of)

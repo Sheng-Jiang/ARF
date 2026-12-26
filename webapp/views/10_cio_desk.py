@@ -165,6 +165,8 @@ def _price_symbol(ticker: object) -> str:
 
 snapshot_df = data.load_snapshot(as_of)
 us_rows = snapshot_df[snapshot_df["leg"] == "US"] if "leg" in snapshot_df.columns else snapshot_df
+if "cohort" in us_rows.columns:
+    us_rows = us_rows[us_rows["cohort"].fillna("core").isin(["core", "newcomer"])]
 universe = tuple(sorted(us_rows["ticker"].dropna().unique()))
 start_iso, _ = replay_window(as_of, days=120)
 
@@ -556,11 +558,36 @@ with tab_barometer:
         )
     )
 
-    held_list = None
+    from arf.cio_book import book_held_tickers, load_cio_book
+
+    cio_book = load_cio_book()
+    book_held = book_held_tickers(cio_book)
+    replay_held = None
     if cockpit is not None and not cockpit.positions.empty:
         ticker_col = "Ticker" if "Ticker" in cockpit.positions.columns else "代码"
         if ticker_col in cockpit.positions.columns:
-            held_list = cockpit.positions[ticker_col].dropna().astype(str).tolist()
+            replay_held = cockpit.positions[ticker_col].dropna().astype(str).tolist()
+
+    held_list = replay_held
+    if book_held:
+        book_mode = st.radio(
+            tr("哨兵监控组合", "Watchdog Book Source"),
+            options=("cio_book", "replay"),
+            index=0,
+            horizontal=True,
+            format_func=lambda k: (
+                tr("我的 CIO 持仓簿 (config/cio_book.yaml)", "My CIO Book (config/cio_book.yaml)")
+                if k == "cio_book"
+                else tr("模拟美股回放组合", "Simulated US Replay Book")
+            ),
+            key="cio_watchdog_book_mode",
+        )
+        if book_mode == "cio_book":
+            held_list = book_held
+            st.caption(
+                tr("当前监控持仓：", "Monitoring holdings: ")
+                + " · ".join(f"`{t}`" for t in book_held)
+            )
 
     try:
         from datetime import date as _date

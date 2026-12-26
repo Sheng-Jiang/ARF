@@ -610,10 +610,34 @@ class TestComputeArfCohort:
     def test_watch_rows_pass_through_null(self):
         df = _make_arf_df(3)
         df["cohort"] = ["core", "watch", "core"]
+        df["total_debt"] = [1e9, 50e9, 1e9]
+        df["total_cash"] = [5e9, 1e9, 5e9]
+        df["ebitda"] = [10e9, 5e9, 10e9]
+        df["operating_income"] = [8e9, 1e9, 8e9]
+        df["interest_expense"] = [1e9, 4e9, 1e9]
         result = compute_arf(df, wacc_us=0.10, wacc_china=0.12)
         watch = result[result["cohort"] == "watch"].iloc[0]
         assert pd.isna(watch["arf"])
         assert pd.isna(watch["decile"])
+        assert bool(watch["solvency_stress_flag"]) is True
+        assert watch["net_debt_to_ebitda"] == pytest.approx(9.8)
+        assert watch["interest_coverage"] == pytest.approx(0.25)
+        assert pd.notna(watch["implied_growth"])
+
+    def test_europe_ref_gets_solvency_and_g_star_without_arf(self):
+        df = _make_arf_df(3)
+        df["leg"] = ["US", "US", "Europe-ref"]
+        df["cohort"] = ["core", "core", "watch"]
+        df["market_cap_usd"] = [100e9, 100e9, 100e9]
+        df["free_cash_flow"] = [5e9, 5e9, 4.6e9]
+        df["financial_fx_usd"] = [1.0, 1.0, 0.92]
+        df["fx_rate_usd"] = [1.0, 1.0, 0.92]
+        result = compute_arf(df, wacc_us=0.10, wacc_china=0.12)
+        eu = result[result["leg"] == "Europe-ref"].iloc[0]
+        assert pd.isna(eu["arf"])
+        assert pd.isna(eu["decile"])
+        # local mcap = 100e9 * 0.92 = 92e9; FCF = 4.6e9 -> yield 5% -> g* = 0.10 - 0.05 = 0.05
+        assert eu["implied_growth"] == pytest.approx(0.05)
 
     def test_null_cohort_defaults_to_core(self):
         # Rows with null/None cohort (e.g. pre-migration snapshots) default to core

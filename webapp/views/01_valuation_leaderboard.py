@@ -93,6 +93,8 @@ def render_leg(leg: str) -> None:
     """排名表 + 散点图 + 指标定义，参数化到一条腿。"""
     cfg = LEGS[leg]
     rows = snapshot[snapshot["leg"] == leg]
+    if "cohort" in rows.columns:
+        rows = rows[rows["cohort"].fillna("core").isin(["core", "newcomer"])]
     if rows.empty:
         st.warning(
             tr(
@@ -339,6 +341,9 @@ def render_themes() -> None:
             froth_count += 1
         if is_sflag:
             sflag_count += 1
+        price_val = s.get("price") if (s is not None and "price" in s) else None
+        ps_val = s.get("ps_ratio") if (s is not None and "ps_ratio" in s) else None
+        roe_val = s.get("roe") if (s is not None and "roe" in s) else None
         rows.append({
             tr("代码", "Ticker"): e.ticker,
             tr("公司", "Company"): e.name,
@@ -346,6 +351,9 @@ def render_themes() -> None:
             tr("层级", "Layer"): e.layer or "—",
             tr("队列", "Cohort"): e.cohort,
             tr("主题", "Themes"): ", ".join(e.themes),
+            tr("股价", "Price"): f"{float(price_val):,.2f}" if pd.notna(price_val) else "—",
+            "P/S": f"{float(ps_val):.1f}" if pd.notna(ps_val) else "—",
+            "ROE": f"{float(roe_val) * 100:.1f}%" if pd.notna(roe_val) else "—",
             "ARF": f"{float(arf_val):.1f}" if pd.notna(arf_val) else "—",
             "D": f"D{int(dec_val)}" if pd.notna(dec_val) else "—",
             "★": "★" if is_froth else "",

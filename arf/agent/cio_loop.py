@@ -517,8 +517,24 @@ def evaluate_thesis_watchdog(
     fc_df: pd.DataFrame | None = None,
     links_df: pd.DataFrame | None = None,
     tech_df: pd.DataFrame | None = None,
+    custom_kills: dict[str, list[KillCondition]] | None = None,
+    book_path: Path | None = None,
 ) -> list[WatchdogAlert]:
     """Audit positions against machine-executable kill conditions and circuit breakers."""
+    from arf.cio_book import book_custom_kills, book_held_tickers, load_cio_book
+
+    resolved_kills: dict[str, list[KillCondition]] = {
+        k.strip().upper(): list(v) for k, v in (custom_kills or {}).items()
+    }
+    if book_path is not None and held_tickers is None:
+        book = load_cio_book(book_path)
+        if book is not None:
+            book_held = book_held_tickers(book)
+            if book_held:
+                held_tickers = book_held
+            for k, v in book_custom_kills(book).items():
+                resolved_kills.setdefault(k, []).extend(v)
+
     if links_df is None:
         seed_default_supply_chain_links(conn)
         links_df = query_supply_chain_links(conn)
@@ -619,8 +635,11 @@ def evaluate_thesis_watchdog(
                 )
             )
 
-        # 2. Machine-Executable Kill Conditions
-        kill_conditions = default_kill_conditions_for_row(metrics)
+        # 2. Machine-Executable Kill Conditions (default + book overrides)
+        kill_conditions = [
+            *default_kill_conditions_for_row(metrics),
+            *resolved_kills.get(t, []),
+        ]
         for cond in kill_conditions:
             if cond.metric == "froth_flag" and is_froth:
                 # Already alerted under FROTH_CIRCUIT_BREAKER above
@@ -713,8 +732,16 @@ def build_cio_decision_packet(
     max_proposals: int = 8,
     bottleneck_clamp: float | None = 0.80,
     lang: str = "zh",
+    book_path: Path | None = None,
 ) -> CIODecisionPacket:
     """Build the autonomous 5-stage CIO Decision Packet end-to-end."""
+    from arf.cio_book import (
+        DEFAULT_CIO_BOOK_PATH,
+        book_custom_kills,
+        book_held_tickers,
+        load_cio_book,
+    )
+
     is_en = lang == "en"
     packet_id = f"CIO-PKT-{as_of.isoformat()}-{uuid.uuid4().hex[:6].upper()}"
 
@@ -722,6 +749,21 @@ def build_cio_decision_packet(
     seed_default_supply_chain_links(conn)
     links_df = query_supply_chain_links(conn)
     snap_df = _load_latest_snapshots(conn, as_of)
+
+    custom_kills: dict[str, list[KillCondition]] = {}
+    if held_tickers is None:
+        target_book = book_path if book_path is not None else (
+            DEFAULT_CIO_BOOK_PATH if DEFAULT_CIO_BOOK_PATH.exists() else None
+        )
+        if target_book is not None:
+            book = load_cio_book(target_book)
+            if book is not None:
+                book_held = book_held_tickers(book)
+                if book_held:
+                    held_tickers = book_held
+                custom_kills = book_custom_kills(book)
+                if not customer_shocks and book.default_shocks:
+                    customer_shocks = dict(book.default_shocks)
 
     if snap_df.empty:
         return CIODecisionPacket(
@@ -798,6 +840,7 @@ def build_cio_decision_packet(
         fc_df=fc_df,
         links_df=links_df,
         tech_df=tech_df,
+        custom_kills=custom_kills,
     )
 
     invalidated_alerts_by_ticker: dict[str, list[WatchdogAlert]] = {}
@@ -833,7 +876,10 @@ def build_cio_decision_packet(
         is_held = t in norm_held
         is_froth = t in froth_tickers or _is_true(snap_row.get("froth_flag"))
 
-        kill_conds = default_kill_conditions_for_row(snap_row)
+        kill_conds = [
+            *default_kill_conditions_for_row(snap_row),
+            *custom_kills.get(t, []),
+        ]
         breached_reasons: list[str] = [
             a.triggered_rule for a in invalidated_alerts_by_ticker.get(t, [])
         ]
@@ -1149,6 +1195,12 @@ def main() -> None:
         help="Held portfolio tickers to monitor in thesis watchdog (e.g. --held NVDA TSM LITE)",
     )
     parser.add_argument(
+        "--book",
+        type=Path,
+        default=None,
+        help="Path to CIO book YAML (defaults to config/cio_book.yaml when present).",
+    )
+    parser.add_argument(
         "--max-proposals",
         type=int,
         default=8,
@@ -1191,6 +1243,7 @@ def main() -> None:
         customer_shocks=shocks if shocks else None,
         max_proposals=args.max_proposals,
         lang=args.lang,
+        book_path=args.book,
     )
 
     print(packet.markdown_brief)

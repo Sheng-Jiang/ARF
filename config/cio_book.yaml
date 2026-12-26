@@ -1,0 +1,85 @@
+# ARF 2.0 CIO Book — Track 1 Starter Holdings & High-Conviction Watchlist
+#
+# Single source of truth for the Autonomous CIO Watchdog & weekly Decision Packet.
+# Replace these representative 3-pole starter weights with your actual holdings,
+# share counts, cost bases, and thesis kill conditions at any time.
+#
+# Keeping this list focused drops Watchdog alerts from ~148 universe-wide flags
+# to a sharp, actionable Monday morning briefing.
+
+schema_version: 1
+updated_at: "2026-12-27"
+
+holdings:
+  - ticker: NVDA
+    leg: US
+    weight_target: 0.15
+    currency: USD
+    thesis: "Core L2 GPU/networking cash compounder; monitor ROE vs CapEx cycle."
+  - ticker: TSM
+    leg: US
+    weight_target: 0.12
+    currency: USD
+    thesis: "Foundry + CoWoS physical monopoly bridging US hyperscalers and AI silicon."
+  - ticker: MSFT
+    leg: US
+    weight_target: 0.12
+    currency: USD
+    thesis: "Balance-sheet-funded L3/L5 enterprise AI distribution leader."
+  - ticker: AVGO
+    leg: US
+    weight_target: 0.10
+    currency: USD
+    thesis: "Custom ASIC + Ethernet switching compounder with disciplined FCF return."
+  - ticker: ASML
+    leg: US
+    weight_target: 0.08
+    currency: USD
+    thesis: "EU lithography chokepoint (ADR line) anchoring long-run leading-edge supply."
+  - ticker: 0700.HK
+    leg: China
+    weight_target: 0.12
+    currency: HKD
+    thesis: "Cash-generative China L5 ecosystem compounder with conservative valuation."
+  - ticker: 300308.SZ
+    leg: China
+    weight_target: 0.08
+    currency: CNY
+    thesis: "Global 800G/1.6T optical transceiver leader; monitor customer CapEx & FX."
+  - ticker: LLY
+    leg: US
+    weight_target: 0.08
+    currency: USD
+    thesis: "Metabolic GLP-1 + oral small-molecule leader integrating AI drug discovery."
+
+watchlist:
+  - ticker: RXRX
+    leg: US
+    thesis: "Closed-loop automated wet-lab AI biotech bellwether (10-pt scorecard)."
+  - ticker: 2228.HK
+    leg: China
+    thesis: "HKEX 18C quantum/AI + robotic wet-lab automation flagship."
+  - ticker: 2359.HK
+    leg: China
+    thesis: "Physical wet-lab synthesis backbone; monitor BIOSECURE risk."
+  - ticker: NVO
+    leg: Europe-ref
+    thesis: "European metabolic pharma chokepoint paired against LLY."
+  - ticker: SIE.DE
+    leg: Europe-ref
+    thesis: "Industrial automation, EDA, digital twins & grid electrification."
+  - ticker: SU.PA
+    leg: Europe-ref
+    thesis: "Data-center liquid cooling and electrical distribution chokepoint."
+  - ticker: NET
+    leg: US
+    thesis: "Edge AI gateway and agent firewall infrastructure."
+  - ticker: CRWD
+    leg: US
+    thesis: "Agentic cybersecurity and endpoint telemetry compounder."
+  - ticker: CRWV
+    leg: US
+    thesis: "S-Flag solvency stress canary for leveraged neocloud debt/RVG exposure."
+
+default_shocks: {}
+

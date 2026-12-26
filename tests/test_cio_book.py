@@ -1,0 +1,126 @@
+"""Unit tests for arf.cio_book and CIO loop book integration."""
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+import pytest
+from pydantic import ValidationError
+
+from arf.agent.cio_loop import build_cio_decision_packet, evaluate_thesis_watchdog
+from arf.agent.schemas import DecisionAction
+from arf.cio_book import (
+    DEFAULT_CIO_BOOK_PATH,
+    CIOBook,
+    book_custom_kills,
+    book_held_tickers,
+    book_watch_tickers,
+    load_cio_book,
+)
+from arf.db import init_db, upsert_forecasts, upsert_snapshot
+
+
+def test_default_cio_book_validates_cleanly():
+    book = load_cio_book(DEFAULT_CIO_BOOK_PATH)
+    assert book is not None
+    assert len(book.holdings) >= 5
+    assert len(book.watchlist) >= 5
+    held = book_held_tickers(book)
+    watch = book_watch_tickers(book)
+    assert "NVDA" in held
+    assert "0700.HK" in held
+    assert "300308.SZ" in held
+    assert "LLY" in held
+    assert "RXRX" in watch
+    assert "CRWV" in watch
+
+
+def test_load_cio_book_missing_returns_none(tmp_path: Path):
+    assert load_cio_book(tmp_path / "does_not_exist.yaml") is None
+
+
+def test_cio_book_rejects_extra_fields():
+    with pytest.raises(ValidationError):
+        CIOBook.model_validate({"unknown_key": 123})
+
+
+def test_cio_book_custom_kills_and_watchdog_scoping(tmp_path: Path):
+    book_file = tmp_path / "cio_book.yaml"
+    book_file.write_text(
+        """
+schema_version: 1
+holdings:
+  - ticker: nvda
+    leg: US
+    weight_target: 0.2
+    kill_conditions:
+      - metric: ps_ratio
+        operator: ">"
+        threshold: 20.0
+        description: "Custom P/S ceiling"
+watchlist:
+  - ticker: rxrx
+    leg: US
+""",
+        encoding="utf-8",
+    )
+
+    book = load_cio_book(book_file)
+    assert book_held_tickers(book) == ["NVDA"]
+    assert book_watch_tickers(book) == ["RXRX"]
+    kills = book_custom_kills(book)
+    assert len(kills["NVDA"]) == 1
+
+    db_path = tmp_path / "test.db"
+    conn = init_db(db_path)
+    as_of = date(2026, 12, 20)
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([
+            {
+                "ticker": "NVDA", "as_of_date": as_of, "leg": "US", "cohort": "core",
+                "layer": "L2", "name": "NVIDIA", "price": 130.0, "market_cap_usd": 3.2e12,
+                "free_cash_flow": 6e10, "roe": 0.90, "ps_ratio": 25.0, "e_score": 90.0,
+                "v_score": 50.0, "arf": 67.0, "decile": 4, "froth_flag": False,
+                "solvency_stress_flag": False, "eps_2yr_cagr": 0.30,
+                "revenue_yoy_growth": 0.60, "implied_growth": 0.08,
+                "currency": "USD", "fx_rate_usd": 1.0,
+            },
+            {
+                "ticker": "NOISY_FROTH", "as_of_date": as_of, "leg": "US", "cohort": "core",
+                "layer": "L4", "name": "Noise Corp", "price": 50.0, "market_cap_usd": 1e10,
+                "free_cash_flow": -1e8, "roe": -0.10, "ps_ratio": 50.0, "e_score": 95.0,
+                "v_score": 95.0, "arf": 95.0, "decile": 1, "froth_flag": True,
+                "solvency_stress_flag": True, "eps_2yr_cagr": 0.05,
+                "revenue_yoy_growth": 0.10, "implied_growth": 0.30,
+                "currency": "USD", "fx_rate_usd": 1.0,
+            },
+        ]),
+        as_of,
+    )
+    upsert_forecasts(
+        conn,
+        [
+            {
+                "ticker": "NVDA", "as_of_date": as_of.isoformat(), "horizon_days": 90,
+                "predicted_rev_growth": 0.40, "consensus_rev_growth": 0.30,
+                "expected_beat_pct": 0.10, "eps_surprise_prob": 0.72,
+                "revision_velocity_14d": 0.02, "revision_velocity_30d": 0.04,
+                "fair_value_p10": 110.0, "fair_value_p50": 150.0, "fair_value_p90": 190.0,
+                "expected_return_p50": 0.15, "regime_breakout_prob": 0.65,
+                "chip_concentration_ratio": 0.1, "model_version": "v1.0",
+            },
+        ],
+    )
+
+    alerts = evaluate_thesis_watchdog(conn, as_of=as_of, book_path=book_file)
+    assert {a.ticker for a in alerts} == {"NVDA"}
+    assert any("Custom P/S ceiling" in a.triggered_rule for a in alerts)
+    assert alerts[0].recommended_action == DecisionAction.INVALIDATE
+
+    packet = build_cio_decision_packet(conn, as_of=as_of, book_path=book_file, lang="en")
+    assert {a.ticker for a in packet.watchdog_alerts} == {"NVDA"}
+    nvda_props = [p for p in packet.proposals if p.ticker == "NVDA"]
+    assert len(nvda_props) == 1
+    assert nvda_props[0].action == "EXIT_INVALIDATED"
+    conn.close()
+

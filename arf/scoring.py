@@ -388,6 +388,40 @@ def solvency_stress_flag(
     return (int(c1) + int(c2) + int(c3)) >= 2
 
 
+def _populate_solvency_columns(sub_df: pd.DataFrame) -> None:
+    """Populate net_debt_to_ebitda, interest_coverage, and solvency_stress_flag in place.
+
+    Safe on sparse/Pre-IPO rows where balance-sheet columns are missing or NULL
+    (ratios remain None and solvency_stress_flag evaluates to False).
+    """
+    nd_list: list[float | None] = []
+    cov_list: list[float | None] = []
+    sflag_list: list[bool] = []
+    for _, row in sub_df.iterrows():
+        nd_raw = compute_net_debt_to_ebitda(
+            row.get("total_debt"), row.get("total_cash"), row.get("ebitda")
+        )
+        cov = compute_interest_coverage(
+            row.get("operating_income"), row.get("interest_expense")
+        )
+        obs = row.get("off_balance_sheet_stress", False)
+        sflag = solvency_stress_flag(
+            nd_raw,
+            cov,
+            free_cash_flow=row.get("free_cash_flow"),
+            # Trigger 3 compares debt against a USD threshold, while
+            # total_debt is stored in the reporting currency.
+            total_debt=_reporting_to_usd(row, row.get("total_debt")),
+            off_balance_sheet_stress=bool(obs) if pd.notna(obs) else False,
+        )
+        nd_list.append(nd_raw if (nd_raw is not None and math.isfinite(nd_raw)) else None)
+        cov_list.append(cov if (cov is not None and math.isfinite(cov)) else None)
+        sflag_list.append(sflag)
+    sub_df["net_debt_to_ebitda"] = nd_list
+    sub_df["interest_coverage"] = cov_list
+    sub_df["solvency_stress_flag"] = sflag_list
+
+
 def compute_arf(
     df: pd.DataFrame,
     wacc_us: float = 0.10,
@@ -400,7 +434,8 @@ def compute_arf(
     core names produce the D1–D10 main board, newcomers rank within their own
     small group and get no decile (they have their own leaderboard). Without
     the column (legacy data / unit tests), the whole leg is ranked as before.
-    Pre-IPO and other non-scored rows pass through with null ARF.
+    Pre-IPO, watchlist, and Europe-ref rows pass through with null ARF while
+    still receiving deterministic solvency (S-Flag) and reverse-DCF g* metrics.
 
     Required input columns: all columns needed by e_score() and v_score(),
     plus: leg, roe, ps_ratio (for froth flag).
@@ -474,35 +509,11 @@ def compute_arf(
 
         # Deterministic Eco-Mesh Solvency Stress Flag (S-Flag): never alters
         # E_score, V_score, ARF, decile, or froth_flag.
-        nd_list: list[float | None] = []
-        cov_list: list[float | None] = []
-        sflag_list: list[bool] = []
-        for _, row in leg_df.iterrows():
-            nd_raw = compute_net_debt_to_ebitda(
-                row.get("total_debt"), row.get("total_cash"), row.get("ebitda")
-            )
-            cov = compute_interest_coverage(
-                row.get("operating_income"), row.get("interest_expense")
-            )
-            obs = row.get("off_balance_sheet_stress", False)
-            sflag = solvency_stress_flag(
-                nd_raw,
-                cov,
-                free_cash_flow=row.get("free_cash_flow"),
-                # Trigger 3 compares debt against a USD threshold, while
-                # total_debt is stored in the reporting currency.
-                total_debt=_reporting_to_usd(row, row.get("total_debt")),
-                off_balance_sheet_stress=bool(obs) if pd.notna(obs) else False,
-            )
-            nd_list.append(nd_raw if (nd_raw is not None and math.isfinite(nd_raw)) else None)
-            cov_list.append(cov if (cov is not None and math.isfinite(cov)) else None)
-            sflag_list.append(sflag)
-        leg_df["net_debt_to_ebitda"] = nd_list
-        leg_df["interest_coverage"] = cov_list
-        leg_df["solvency_stress_flag"] = sflag_list
+        _populate_solvency_columns(leg_df)
         result_frames.append(leg_df)
 
-    # Non-scored rows pass through (Pre-IPO, watchlist, unknown cohorts).
+    # Non-scored rows pass through (Pre-IPO, watchlist, Europe-ref, unknown cohorts).
+    # Core/newcomer rankings stay untouched; solvency & reverse-DCF g* still compute.
     if use_cohort:
         cohort_series = df["cohort"].fillna("core")
         other_mask = ~(
@@ -513,11 +524,33 @@ def compute_arf(
         other_mask = ~df["leg"].isin(["US", "China"])
     if other_mask.any():
         other_df = df[other_mask].copy()
-        for col in ("e_score", "v_score", "arf", "decile", "froth_flag",
-                    "net_debt_to_ebitda", "interest_coverage",
-                    "implied_growth", "implied_growth_gap"):
+        for col in ("e_score", "v_score", "arf", "decile", "froth_flag"):
+            other_df[col] = None
+        is_public_other = other_df["leg"] != "Pre-IPO"
+        other_df["implied_growth"] = other_df.apply(
+            lambda r, wu=wacc_us, wc=wacc_china: (
+                None
+                if r.get("leg") == "Pre-IPO"
+                else implied_growth_for_row(r, wc if r.get("leg") == "China" else wu)
+            ),
+            axis=1,
+        )
+        other_df["implied_growth_gap"] = other_df.apply(
+            lambda r, wu=wacc_us, wc=wacc_china: (
+                None
+                if r.get("leg") == "Pre-IPO"
+                else implied_growth_gap_for_row(r, wc if r.get("leg") == "China" else wu)
+            ),
+            axis=1,
+        )
+        for col in ("net_debt_to_ebitda", "interest_coverage"):
             other_df[col] = None
         other_df["solvency_stress_flag"] = False
+        if is_public_other.any():
+            pub_df = other_df.loc[is_public_other].copy()
+            _populate_solvency_columns(pub_df)
+            for col in ("net_debt_to_ebitda", "interest_coverage", "solvency_stress_flag"):
+                other_df.loc[is_public_other, col] = pub_df[col].values
         result_frames.append(other_df)
 
     if not result_frames:
