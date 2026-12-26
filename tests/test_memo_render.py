@@ -435,6 +435,10 @@ def test_build_flagged_names_table_ordering_cohort_and_empty(tmp_path):
             _snapshot_row("SFLAG_ONLY", "China", cohort="core", froth=False, sflag=True, arf=None),
             _snapshot_row("BOTH_FLAG", "US", cohort="core", froth=True, sflag=True, arf=96.0),
             _snapshot_row("SFLAG_HIGH", "US", cohort="core", froth=False, sflag=True, arf=70.0),
+            # Watch cohorts are fetched into snapshots with S-Flags populated but
+            # are unscored; they must not leak into the memo flagged-names table.
+            _snapshot_row("WATCH_FLAGGED", "US", cohort="watch", froth=True, sflag=True, arf=None),
+            _snapshot_row("WATCH_CN", "China", cohort="watch", froth=False, sflag=True, arf=None),
         ]
         upsert_snapshot(conn, pd.DataFrame(rows), AS_OF)
 
