@@ -147,19 +147,36 @@ def _cached_replay(
     )
 
 
-def _price_symbol(ticker: object) -> str:
+_CURRENCY_SYMBOLS = {
+    "USD": "$",
+    "CNY": "¥",
+    "HKD": "HK$",
+    "EUR": "€",
+    "CHF": "CHF ",
+    "GBP": "£",
+    "DKK": "DKK ",
+}
+
+
+def _price_symbol(ticker: object, currency: object = None) -> str:
     """Currency symbol of the *trading* currency for a forecast row.
 
-    Fair-value levels come back in the instrument's trading currency: USD for
-    US names and USD-traded ADRs (BABA/BIDU/GDS/VNET), CNY for A-shares, HKD
-    for HK names. The table pools both legs, so one hardcoded ``$`` misread
-    A-share targets by ~7x.
+    Prefers the snapshot ``currency`` column when provided and falls back to
+    exchange-suffix inference for US, A-share, HK, and European listings.
     """
+    if currency is not None and pd.notna(currency):
+        sym = _CURRENCY_SYMBOLS.get(str(currency).strip().upper())
+        if sym:
+            return sym
     t = str(ticker).strip().upper()
     if t.endswith((".SZ", ".SH")):
         return "¥"
     if t.endswith(".HK"):
         return "HK$"
+    if t.endswith((".DE", ".PA", ".AS")):
+        return "€"
+    if t.endswith(".SW"):
+        return "CHF "
     return "$"
 
 
@@ -558,17 +575,32 @@ with tab_barometer:
         )
     )
 
-    from arf.cio_book import book_held_tickers, load_cio_book
+    import yaml
+    from pydantic import ValidationError
 
-    cio_book = load_cio_book()
+    from arf.cio_book import DEFAULT_CIO_BOOK_PATH, book_held_tickers, load_cio_book
+
+    cio_book = None
+    try:
+        cio_book = load_cio_book(DEFAULT_CIO_BOOK_PATH)
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        st.warning(
+            tr(
+                f"无法解析 `config/cio_book.yaml`（已回退至无持仓簿模式）：{exc}",
+                f"Could not parse `config/cio_book.yaml` (falling back to no-book mode): {exc}",
+            )
+        )
+
     book_held = book_held_tickers(cio_book)
-    replay_held = None
+    replay_held: list[str] = []
     if cockpit is not None and not cockpit.positions.empty:
         ticker_col = "Ticker" if "Ticker" in cockpit.positions.columns else "代码"
         if ticker_col in cockpit.positions.columns:
             replay_held = cockpit.positions[ticker_col].dropna().astype(str).tolist()
 
-    held_list = replay_held
+    selected_book_path: str | None = None
+    use_default_book = False
+    held_list: list[str] | None = replay_held
     if book_held:
         book_mode = st.radio(
             tr("哨兵监控组合", "Watchdog Book Source"),
@@ -583,7 +615,11 @@ with tab_barometer:
             key="cio_watchdog_book_mode",
         )
         if book_mode == "cio_book":
-            held_list = book_held
+            # Pass book_path with held_tickers=None so custom kill conditions,
+            # default shocks, and watchlist canaries all load from the book.
+            held_list = None
+            selected_book_path = str(DEFAULT_CIO_BOOK_PATH)
+            use_default_book = True
             st.caption(
                 tr("当前监控持仓：", "Monitoring holdings: ")
                 + " · ".join(f"`{t}`" for t in book_held)
@@ -591,6 +627,7 @@ with tab_barometer:
 
     try:
         from datetime import date as _date
+        from pathlib import Path as _Path
 
         from arf.agent.cio_loop import build_cio_decision_packet
         from arf.forecast import _num, capex_to_customer_shocks
@@ -608,6 +645,8 @@ with tab_barometer:
             shocks_tuple: tuple[tuple[str, float], ...] | None,
             clamp_val: float,
             lang: str,
+            book_path_str: str | None,
+            use_default: bool,
         ):
             return build_cio_decision_packet(
                 conn=data.get_conn(),
@@ -617,6 +656,8 @@ with tab_barometer:
                 max_proposals=8,
                 bottleneck_clamp=clamp_val,
                 lang=lang,
+                book_path=_Path(book_path_str) if book_path_str else None,
+                use_default_book=use_default,
             )
 
         packet = _cached_decision_packet(
@@ -625,6 +666,8 @@ with tab_barometer:
             shocks_tuple=tuple(sorted(cust_shocks.items())) if cust_shocks is not None else None,
             clamp_val=clamp_param,
             lang=get_current_lang(),
+            book_path_str=selected_book_path,
+            use_default=use_default_book,
         )
 
         # 1. Display Watchdog Alerts
@@ -818,10 +861,21 @@ with tab_barometer:
         for col in ["eps_surprise_prob", "regime_breakout_prob"]:
             if col in view_df.columns:
                 view_df[col] = view_df[col].map(lambda v: f"{v:.0%}" if pd.notna(v) else "—")
+        ccy_map = (
+            {
+                str(r["ticker"]).strip().upper(): r.get("currency")
+                for _, r in snapshot_df.iterrows()
+            }
+            if not snapshot_df.empty and "currency" in snapshot_df.columns
+            else {}
+        )
         symbols = (
-            view_df["ticker"].map(_price_symbol)
+            [
+                _price_symbol(t, ccy_map.get(str(t).strip().upper()))
+                for t in view_df["ticker"]
+            ]
             if "ticker" in view_df.columns
-            else pd.Series(["$"] * len(view_df), index=view_df.index)
+            else ["$"] * len(view_df)
         )
         for col in ["fair_value_p10", "fair_value_p50", "fair_value_p90"]:
             if col in view_df.columns:
@@ -846,9 +900,9 @@ with tab_barometer:
         view_df = view_df.rename(columns=rename_dict)
         st.caption(
             tr(
-                "估值列以各标的的**交易本币**计价（A 股 ¥ / 港股 HK$ / 美股 $）。",
+                "估值列以各标的的**交易本币**计价（A 股 ¥ / 港股 HK$ / 欧洲 €·CHF / 美股 $）。",
                 "Valuation columns are quoted in each ticker's **trading currency** "
-                "(A-shares ¥ / HK stocks HK$ / US stocks $).",
+                "(A-shares ¥ / HK stocks HK$ / Europe €·CHF / US stocks $).",
             )
         )
         st.dataframe(view_df, use_container_width=True, hide_index=True)

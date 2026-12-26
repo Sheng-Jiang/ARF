@@ -358,7 +358,14 @@ st.divider()
 if as_of is not None:
     snapshot_df = load_snapshot(as_of)
     scored = (
-        snapshot_df[snapshot_df["leg"].isin(["US", "China"])].copy()
+        snapshot_df[
+            snapshot_df["leg"].isin(["US", "China"])
+            & (
+                snapshot_df["cohort"].fillna("core").isin(["core", "newcomer"])
+                if "cohort" in snapshot_df.columns
+                else True
+            )
+        ].copy()
         if not snapshot_df.empty and "leg" in snapshot_df.columns
         else pd.DataFrame()
     )

@@ -508,7 +508,10 @@ else:
         c4.metric(
             tr("⏭️ 跳过", "⏭️ Skipped"),
             skipped,
-            help=tr("Pre-IPO / 欧洲参考股，不抓取行情", "Pre-IPO / Europe reference names — no market data fetched"),
+            help=tr(
+                "Pre-IPO 手工条目，不抓取行情（欧洲参考股已通过 yfinance 抓取）",
+                "Pre-IPO manual entries — no market data fetched (Europe-ref names are fetched via yfinance)",
+            ),
         )
         failed_only = st.checkbox(
             tr("只显示失败/部分缺失", "Show failed/partial only"),

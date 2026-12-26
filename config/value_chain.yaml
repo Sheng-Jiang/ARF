@@ -8,15 +8,13 @@
 # logic.
 #
 # Each constituent has a `source`:
-#   universe — ticker belongs to the *scored* US/China leg (36+36 names) that
-#              arf.run.fetch_all() already fetches every run; reuse that day's
-#              market_cap_usd instead of a second fetch. NOTE: universe.yaml's
-#              Europe-ref and Pre-IPO legs are NOT fetched by fetch_all (they
-#              return null "manual" StockData) even though they're tickers in
-#              that file — those must use `extra`, not `universe`.
-#   extra    — publicly traded but not covered by fetch_all above (includes
-#              Europe-ref tickers like ASML/SAP/ABB); fetched directly via
-#              fetch_us/fetch_china each run.
+#   universe — ticker belongs to a leg that arf.run.fetch_all() fetches every
+#              run (US, China, and Europe-ref); reuse that day's market_cap_usd
+#              instead of a second fetch. NOTE: universe.yaml's Pre-IPO tier is
+#              NOT fetched by fetch_all (manual rows only). Europe-ref tickers
+#              are now fetched via arf.fetchers.europe.fetch_europe().
+#   extra    — publicly traded tickers not present in universe.yaml (or where a
+#              different ADR listing is preferred); fetched directly each run.
 #   static   — private / pre-IPO, no market price to fetch. static_usd_b is a
 #              manually maintained valuation (last funding round / secondary
 #              trade) — update by hand when better information is available,
@@ -26,10 +24,8 @@
 # KUKA/Universal Robots after going private/subsidiary) are omitted rather
 # than guessed, matching the original report's own "未计 / 未细列" caveats.
 #
-# Note: SMEGF (Siemens Energy) and ABBNY (ABB) are the yfinance-valid USD OTC
-# ADR tickers, which differ from universe.yaml's SMEGY/ABB — those entries are
-# never fetched by arf.run.fetch_all() (Europe-ref is skipped there), so the
-# ticker mismatch was never exercised until this page needed a live fetch.
+# Note: SMEGF (Siemens Energy), SBGSF (Schneider), and ABBNY (ABB) are the
+# yfinance-valid USD OTC ADR tickers used by this page's market-cap registry.
 
 layers:
   - layer: L1

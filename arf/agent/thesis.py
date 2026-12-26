@@ -285,7 +285,9 @@ def compile_investment_decision_record(
     idr_id = f"idr_{ticker.lower()}_{data_as_of.strftime('%Y%m%d')}_{idr_uuid}"
 
     # Evaluate Outside-Model G3 Risk Gate
-    cost_of_equity = 0.10 if leg == "US" else 0.12
+    from arf.scoring import wacc_for_leg
+
+    cost_of_equity = wacc_for_leg(leg)
     froth_val = quant_profile.get("froth_flag", False)
     is_froth = bool(froth_val) if pd.notna(froth_val) else False
     sflag_val = quant_profile.get("solvency_stress_flag", False)

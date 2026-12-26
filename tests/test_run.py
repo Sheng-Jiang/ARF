@@ -385,3 +385,44 @@ def test_maybe_generate_cio_briefings_writes_both_markdowns(tmp_path):
     assert "Monday SFO Briefing" in delta_path.read_text(encoding="utf-8")
     assert "AI-CIO Autonomous Decision Packet" in packet_path.read_text(encoding="utf-8")
     conn.close()
+
+
+def test_leg_scoped_run_skips_weekly_cio_briefings(tmp_path):
+    from datetime import date
+    from unittest.mock import patch
+
+    import pandas as pd
+
+    from arf.fetchers.base import StockData
+    from arf.run import run_pipeline
+
+    universe_yaml = tmp_path / "universe.yaml"
+    universe_yaml.write_text(
+        "- ticker: 300308.SZ\n  name: Innolight\n  leg: China\n  layer: L3\n"
+        "  pure_play_pct: 90\n  cohort: core\n  pool: 2026Q3\n",
+        encoding="utf-8",
+    )
+    with (
+        patch("arf.run.fetch_all", return_value=[StockData(ticker="300308.SZ", as_of_date=date(2026, 12, 27), price=100.0, data_source="baostock")]),
+        patch("arf.run._run_technical_pipeline"),
+        patch("arf.run._run_research_pipeline"),
+        patch("arf.run._maybe_generate_research_synthesis"),
+        patch("arf.run._run_value_chain_pipeline"),
+        patch("arf.run._run_forecast_pipeline"),
+        patch("arf.run._maybe_generate_gemini_summaries"),
+        patch("arf.news.sync.sync_financial_press", return_value=0),
+        patch("arf.run.write_report"),
+        patch("arf.run._maybe_generate_weekly_report"),
+        patch("arf.run._maybe_generate_cio_briefings") as mock_briefings,
+        patch("arf.run._print_health_summary"),
+        patch("arf.run.storage.is_gcs_mode", return_value=False),
+    ):
+        run_pipeline(
+            as_of=date(2026, 12, 27),
+            data_dir=tmp_path / "data",
+            report_dir=tmp_path / "reports",
+            universe_path=universe_yaml,
+            leg="China",
+        )
+    mock_briefings.assert_not_called()
+    assert not isinstance(pd.DataFrame(), type(None))

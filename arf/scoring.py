@@ -15,6 +15,14 @@ _LAYER_VALUES: dict[str, float] = {
 _GROWTH_CAP = 2.0  # 200% — Cambricon guard
 
 
+def wacc_for_leg(leg: object, wacc_us: float = 0.10, wacc_china: float = 0.12) -> float:
+    """Authoritative cost of capital / WACC per universe leg.
+
+    China uses 12%; US and Europe-ref both use 10%.
+    """
+    return wacc_china if str(leg or "").strip() == "China" else wacc_us
+
+
 # NOTE: z_score/winsorize are retained as tested utilities from the PRD's
 # original flow ("z-score → winsorize ±3σ → percentile-rank"). They are NOT
 # applied inside e_score()/v_score(): percentile_rank() is invariant to
@@ -531,7 +539,7 @@ def compute_arf(
             lambda r, wu=wacc_us, wc=wacc_china: (
                 None
                 if r.get("leg") == "Pre-IPO"
-                else implied_growth_for_row(r, wc if r.get("leg") == "China" else wu)
+                else implied_growth_for_row(r, wacc_for_leg(r.get("leg"), wu, wc))
             ),
             axis=1,
         )
@@ -539,7 +547,7 @@ def compute_arf(
             lambda r, wu=wacc_us, wc=wacc_china: (
                 None
                 if r.get("leg") == "Pre-IPO"
-                else implied_growth_gap_for_row(r, wc if r.get("leg") == "China" else wu)
+                else implied_growth_gap_for_row(r, wacc_for_leg(r.get("leg"), wu, wc))
             ),
             axis=1,
         )
