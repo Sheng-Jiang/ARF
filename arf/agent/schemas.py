@@ -232,6 +232,7 @@ class WatchdogAlert(BaseModel):
         "FROTH_CIRCUIT_BREAKER",
         "HARVEST_TARGET_REACHED",
         "G_STAR_DIVERGENCE",
+        "MISSING_FROM_UNIVERSE",
     ]
     severity: Literal["CRITICAL", "WARNING", "INFO"] = "WARNING"
     triggered_rule: str

@@ -424,6 +424,8 @@ class ARFMcPServer:
                 params.append(args.leg)
             else:
                 clauses.append("leg IN ('US', 'China')")
+            if "cohort" in avail:
+                clauses.append("COALESCE(cohort, 'core') IN ('core', 'newcomer')")
 
             df = conn.execute(
                 f"SELECT {select_sql} FROM snapshots WHERE {' AND '.join(clauses)} "

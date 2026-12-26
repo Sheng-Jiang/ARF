@@ -113,14 +113,96 @@ watchlist:
     )
 
     alerts = evaluate_thesis_watchdog(conn, as_of=as_of, book_path=book_file)
-    assert {a.ticker for a in alerts} == {"NVDA"}
+    assert {a.ticker for a in alerts} == {"NVDA", "RXRX"}
     assert any("Custom P/S ceiling" in a.triggered_rule for a in alerts)
-    assert alerts[0].recommended_action == DecisionAction.INVALIDATE
+    assert any(a.ticker == "RXRX" and a.alert_type == "MISSING_FROM_UNIVERSE" for a in alerts)
+    nvda_alert = [a for a in alerts if a.ticker == "NVDA"][0]
+    assert nvda_alert.recommended_action == DecisionAction.INVALIDATE
 
     packet = build_cio_decision_packet(conn, as_of=as_of, book_path=book_file, lang="en")
-    assert {a.ticker for a in packet.watchdog_alerts} == {"NVDA"}
+    assert {a.ticker for a in packet.watchdog_alerts} == {"NVDA", "RXRX"}
+    rxrx_alert = [a for a in packet.watchdog_alerts if a.ticker == "RXRX"][0]
+    assert rxrx_alert.alert_type == "MISSING_FROM_UNIVERSE"
+    assert rxrx_alert.recommended_action == DecisionAction.MONITOR
     nvda_props = [p for p in packet.proposals if p.ticker == "NVDA"]
     assert len(nvda_props) == 1
     assert nvda_props[0].action == "EXIT_INVALIDATED"
+    conn.close()
+
+
+def test_cio_book_custom_kills_apply_with_explicit_held_and_canary_alerts(tmp_path: Path):
+    book_file = tmp_path / "cio_book.yaml"
+    book_file.write_text(
+        """
+schema_version: 1
+holdings:
+  - ticker: NVDA
+    leg: US
+    kill_conditions:
+      - metric: ps_ratio
+        operator: ">"
+        threshold: 20.0
+        description: "Explicit-held custom kill"
+watchlist:
+  - ticker: CRWV
+    leg: US
+""",
+        encoding="utf-8",
+    )
+    conn = init_db(tmp_path / "t2.db")
+    as_of = date(2026, 12, 20)
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([
+            {
+                "ticker": "NVDA", "as_of_date": as_of, "leg": "US", "cohort": "core",
+                "layer": "L2", "name": "NVIDIA", "price": 130.0, "market_cap_usd": 3.2e12,
+                "free_cash_flow": 6e10, "roe": 0.90, "ps_ratio": 25.0, "e_score": 90.0,
+                "v_score": 50.0, "arf": 67.0, "decile": 4, "froth_flag": False,
+                "solvency_stress_flag": False, "eps_2yr_cagr": 0.30,
+                "revenue_yoy_growth": 0.60, "implied_growth": 0.08,
+                "currency": "USD", "fx_rate_usd": 1.0,
+            },
+            {
+                "ticker": "CRWV", "as_of_date": as_of, "leg": "US", "cohort": "newcomer",
+                "layer": "L3", "name": "CoreWeave", "price": 40.0, "market_cap_usd": 2e10,
+                "free_cash_flow": -1e9, "roe": -0.20, "ps_ratio": 3.2, "e_score": 80.0,
+                "v_score": 80.0, "arf": 80.0, "decile": None, "froth_flag": False,
+                "solvency_stress_flag": True, "net_debt_to_ebitda": 11.9,
+                "interest_coverage": -0.04, "eps_2yr_cagr": 0.20,
+                "revenue_yoy_growth": 0.80, "implied_growth": None,
+                "currency": "USD", "fx_rate_usd": 1.0,
+            },
+        ]),
+        as_of,
+    )
+    # Explicit held_tickers + book_path MUST still apply custom kill & canary
+    packet = build_cio_decision_packet(
+        conn, as_of=as_of, held_tickers=["NVDA"], book_path=book_file, lang="en"
+    )
+    nvda_alerts = [a for a in packet.watchdog_alerts if a.ticker == "NVDA"]
+    assert any("Explicit-held custom kill" in a.triggered_rule for a in nvda_alerts)
+    crwv_alerts = [a for a in packet.watchdog_alerts if a.ticker == "CRWV"]
+    assert len(crwv_alerts) == 1
+    assert crwv_alerts[0].severity == "WARNING"
+    assert crwv_alerts[0].recommended_action == DecisionAction.MONITOR
+    # Unheld canary never produces EXIT_INVALIDATED proposal
+    assert all(p.ticker != "CRWV" or p.action != "EXIT_INVALIDATED" for p in packet.proposals)
+
+    # Empty replay list + use_default_book=False must NOT load default book
+    empty_packet = build_cio_decision_packet(
+        conn, as_of=as_of, held_tickers=[], use_default_book=False, lang="en"
+    )
+    assert all(a.ticker != "NVDA" for a in empty_packet.watchdog_alerts)
+    conn.close()
+
+
+def test_invalid_cio_book_falls_back_gracefully(tmp_path: Path):
+    bad_file = tmp_path / "bad_book.yaml"
+    bad_file.write_text("unknown_field: 123\n", encoding="utf-8")
+    conn = init_db(tmp_path / "t3.db")
+    as_of = date(2026, 12, 20)
+    pkt = build_cio_decision_packet(conn, as_of=as_of, book_path=bad_file, lang="en")
+    assert pkt.watchdog_alerts == []
     conn.close()
 

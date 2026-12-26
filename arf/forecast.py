@@ -588,7 +588,9 @@ def generate_forecast_for_ticker(
     leg = str(row.get("leg") or "US")
     froth_val = row.get("froth_flag")
     froth = bool(froth_val) if pd.notna(froth_val) else False
-    wacc = 0.10 if leg == "US" else 0.12
+    from arf.scoring import wacc_for_leg
+
+    wacc = wacc_for_leg(leg)
 
     # Consensus growth benchmark
     consensus_g = _num(row.get("eps_2yr_cagr"))

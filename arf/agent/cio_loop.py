@@ -44,7 +44,7 @@ from arf.forecast import (
     generate_forecasts_for_universe,
     seed_default_supply_chain_links,
 )
-from arf.scoring import _local_market_cap
+from arf.scoring import _local_market_cap, wacc_for_leg
 
 log = logging.getLogger(__name__)
 
@@ -137,6 +137,20 @@ def _load_latest_technicals(conn: Any, as_of: date) -> pd.DataFrame:
         return pd.DataFrame()
 
 
+def _safe_load_cio_book(path: Path | None) -> Any | None:
+    """Load CIO book YAML, logging and returning None on schema/YAML errors."""
+    import yaml
+    from pydantic import ValidationError
+
+    from arf.cio_book import load_cio_book
+
+    try:
+        return load_cio_book(path)
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        log.warning("Invalid CIO book %s — ignoring book overrides: %s", path, exc)
+        return None
+
+
 # ── Stage 3: Deterministic G1–G4 Outside-Model Risk Gates ────────────────────
 
 def evaluate_cio_gates(
@@ -186,7 +200,7 @@ def evaluate_cio_gates(
 
     # G2: WACC Hurdle Gate (negative ROE or below-WACC ROE with stretched multiples)
     leg = str(row.get("leg") or "US")
-    wacc = 0.10 if leg == "US" else 0.12
+    wacc = wacc_for_leg(leg)
     roe = _num(row.get("roe"))
     v_score = _num(row.get("v_score"))
     if roe is not None and (roe < 0.0 or (v_score is not None and roe < wacc and v_score >= 60.0)):
@@ -430,7 +444,7 @@ def simulate_supply_chain_shock(
         price = _num_or(row_dict.get("price"), 0.0)
         market_cap_local = _num_or(_local_market_cap(row_dict), 0.0)
         fcf0 = _num(row_dict.get("free_cash_flow"))
-        wacc = 0.10 if leg == "US" else 0.12
+        wacc = wacc_for_leg(leg)
 
         organic = _num_or(row_dict.get("revenue_yoy_growth"), 0.15)
         consensus_g = _num_or(row_dict.get("eps_2yr_cagr"), 0.15)
@@ -519,21 +533,28 @@ def evaluate_thesis_watchdog(
     tech_df: pd.DataFrame | None = None,
     custom_kills: dict[str, list[KillCondition]] | None = None,
     book_path: Path | None = None,
+    watch_tickers: list[str] | None = None,
 ) -> list[WatchdogAlert]:
     """Audit positions against machine-executable kill conditions and circuit breakers."""
-    from arf.cio_book import book_custom_kills, book_held_tickers, load_cio_book
+    from arf.cio_book import book_custom_kills, book_held_tickers, book_watch_tickers
 
     resolved_kills: dict[str, list[KillCondition]] = {
         k.strip().upper(): list(v) for k, v in (custom_kills or {}).items()
     }
-    if book_path is not None and held_tickers is None:
-        book = load_cio_book(book_path)
+    resolved_watch: set[str] = {
+        str(w).strip().upper() for w in (watch_tickers or []) if str(w).strip()
+    }
+    if book_path is not None:
+        book = _safe_load_cio_book(book_path)
         if book is not None:
-            book_held = book_held_tickers(book)
-            if book_held:
-                held_tickers = book_held
+            if held_tickers is None:
+                book_held = book_held_tickers(book)
+                if book_held:
+                    held_tickers = book_held
             for k, v in book_custom_kills(book).items():
                 resolved_kills.setdefault(k, []).extend(v)
+            if watch_tickers is None:
+                resolved_watch.update(book_watch_tickers(book))
 
     if links_df is None:
         seed_default_supply_chain_links(conn)
@@ -569,8 +590,8 @@ def evaluate_thesis_watchdog(
     norm_held = {str(h).strip().upper() for h in (held_tickers or []) if str(h).strip()}
 
     # Determine candidate tickers
-    if norm_held:
-        target_tickers = sorted(norm_held)
+    if norm_held or resolved_watch:
+        target_tickers = sorted(norm_held | resolved_watch)
     else:
         # Check active IDRs/opportunity states only (exclude invalidated/harvested)
         active_db_tickers: set[str] = set()
@@ -603,8 +624,27 @@ def evaluate_thesis_watchdog(
     alerts: list[WatchdogAlert] = []
 
     for t in target_tickers:
+        is_held = t in norm_held
+        is_watch_only = (t in resolved_watch) and not is_held
         snap_row = snap_map.get(t)
         if not snap_row:
+            if is_held or is_watch_only:
+                role = "held position" if is_held else "watchlist canary"
+                log.warning("CIO book %s %s not found in snapshot %s", role, t, as_of)
+                alerts.append(
+                    WatchdogAlert(
+                        ticker=t,
+                        name="",
+                        alert_type="MISSING_FROM_UNIVERSE",
+                        severity="WARNING",
+                        triggered_rule=(
+                            f"Book {role} {t} is missing from snapshot {as_of.isoformat()} "
+                            "(not in config/universe.yaml or fetch failed)"
+                        ),
+                        current_value="missing",
+                        recommended_action=DecisionAction.MONITOR,
+                    )
+                )
             continue
 
         f_row = fc_map.get(t, {})
@@ -613,7 +653,6 @@ def evaluate_thesis_watchdog(
         # Combine all metrics
         metrics: dict[str, Any] = {**snap_row, **f_row, **m_row}
         name = str(metrics.get("name") or "")
-        is_held = t in norm_held
 
         # 1. G3 Froth Circuit Breaker Alert
         is_froth = _is_true(metrics.get("froth_flag"))
@@ -634,6 +673,27 @@ def evaluate_thesis_watchdog(
                     recommended_action=DecisionAction.INVALIDATE if is_held else DecisionAction.AVOID_FROTH,
                 )
             )
+
+        # Watchlist-only canaries stay informational: surface S-Flag & Froth
+        # warnings without firing EXIT_INVALIDATED on unheld names.
+        if is_watch_only:
+            if _is_true(metrics.get("solvency_stress_flag")):
+                nd = _num(metrics.get("net_debt_to_ebitda"))
+                ic = _num(metrics.get("interest_coverage"))
+                nd_str = f"{nd:.2f}x" if nd is not None else "N/A"
+                ic_str = f"{ic:.2f}x" if ic is not None else "N/A"
+                alerts.append(
+                    WatchdogAlert(
+                        ticker=t,
+                        name=name,
+                        alert_type="THESIS_INVALIDATED",
+                        severity="WARNING",
+                        triggered_rule="Watchlist canary triggered S-Flag solvency stress",
+                        current_value=f"ND/EBITDA={nd_str}, IntCov={ic_str}",
+                        recommended_action=DecisionAction.MONITOR,
+                    )
+                )
+            continue
 
         # 2. Machine-Executable Kill Conditions (default + book overrides)
         kill_conditions = [
@@ -733,13 +793,15 @@ def build_cio_decision_packet(
     bottleneck_clamp: float | None = 0.80,
     lang: str = "zh",
     book_path: Path | None = None,
+    watch_tickers: list[str] | None = None,
+    use_default_book: bool = True,
 ) -> CIODecisionPacket:
     """Build the autonomous 5-stage CIO Decision Packet end-to-end."""
     from arf.cio_book import (
         DEFAULT_CIO_BOOK_PATH,
         book_custom_kills,
         book_held_tickers,
-        load_cio_book,
+        book_watch_tickers,
     )
 
     is_en = lang == "en"
@@ -750,20 +812,28 @@ def build_cio_decision_packet(
     links_df = query_supply_chain_links(conn)
     snap_df = _load_latest_snapshots(conn, as_of)
 
+    explicit_held = held_tickers is not None
     custom_kills: dict[str, list[KillCondition]] = {}
-    if held_tickers is None:
-        target_book = book_path if book_path is not None else (
-            DEFAULT_CIO_BOOK_PATH if DEFAULT_CIO_BOOK_PATH.exists() else None
-        )
-        if target_book is not None:
-            book = load_cio_book(target_book)
-            if book is not None:
+    resolved_watch: list[str] | None = list(watch_tickers) if watch_tickers is not None else None
+    target_book = (
+        book_path
+        if book_path is not None
+        else (DEFAULT_CIO_BOOK_PATH if use_default_book and DEFAULT_CIO_BOOK_PATH.exists() else None)
+    )
+    if target_book is not None:
+        book = _safe_load_cio_book(target_book)
+        if book is not None:
+            if not explicit_held:
                 book_held = book_held_tickers(book)
                 if book_held:
                     held_tickers = book_held
-                custom_kills = book_custom_kills(book)
-                if not customer_shocks and book.default_shocks:
-                    customer_shocks = dict(book.default_shocks)
+            custom_kills = book_custom_kills(book)
+            if not customer_shocks and book.default_shocks:
+                customer_shocks = dict(book.default_shocks)
+            # Include book watchlist canaries when operating in book mode
+            # (book_path explicitly supplied or held_tickers not overridden).
+            if resolved_watch is None and (book_path is not None or not explicit_held):
+                resolved_watch = book_watch_tickers(book)
 
     if snap_df.empty:
         return CIODecisionPacket(
@@ -841,6 +911,7 @@ def build_cio_decision_packet(
         links_df=links_df,
         tech_df=tech_df,
         custom_kills=custom_kills,
+        watch_tickers=resolved_watch,
     )
 
     invalidated_alerts_by_ticker: dict[str, list[WatchdogAlert]] = {}

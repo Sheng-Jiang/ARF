@@ -374,9 +374,14 @@ def build_report_data(
     thermo = query_thermometer_series(conn)
     conn.close()
 
-    us = snapshot[snapshot["leg"] == "US"]
-    china = snapshot[snapshot["leg"] == "China"]
-    scored = snapshot[snapshot["leg"].isin(["US", "China"])]
+    pool = (
+        snapshot[snapshot["cohort"].fillna("core").isin(["core", "newcomer"])]
+        if "cohort" in snapshot.columns
+        else snapshot
+    )
+    us = pool[pool["leg"] == "US"]
+    china = pool[pool["leg"] == "China"]
+    scored = pool[pool["leg"].isin(["US", "China"])]
 
     report = ReportData(as_of=as_of)
     report.us_df = us

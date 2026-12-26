@@ -639,6 +639,13 @@ class TestComputeArfCohort:
         # local mcap = 100e9 * 0.92 = 92e9; FCF = 4.6e9 -> yield 5% -> g* = 0.10 - 0.05 = 0.05
         assert eu["implied_growth"] == pytest.approx(0.05)
 
+    def test_wacc_for_leg_shared_helper(self):
+        from arf.scoring import wacc_for_leg
+
+        assert wacc_for_leg("US") == pytest.approx(0.10)
+        assert wacc_for_leg("Europe-ref") == pytest.approx(0.10)
+        assert wacc_for_leg("China") == pytest.approx(0.12)
+
     def test_null_cohort_defaults_to_core(self):
         # Rows with null/None cohort (e.g. pre-migration snapshots) default to core
         df = _make_arf_df(3)

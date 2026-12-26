@@ -52,6 +52,7 @@ try:
             WHERE as_of_date = ?
         ) t ON s.ticker = t.ticker
         WHERE s.as_of_date = ? AND s.leg IN ('US', 'China')
+          AND COALESCE(s.cohort, 'core') IN ('core', 'newcomer')
         ORDER BY s.leg DESC, s.ticker
     """, [as_of, as_of]).fetchdf()
 

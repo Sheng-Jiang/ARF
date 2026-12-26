@@ -242,6 +242,8 @@ def _maybe_generate_gemini_summaries(
         return
 
     scored = df[df["leg"].isin(["US", "China"])]
+    if "cohort" in scored.columns:
+        scored = scored[scored["cohort"].fillna("core").isin(["core", "newcomer"])]
     cohort = gemini.cohort_for_overview(scored)
     if not cohort:
         log.info("Empty cohort — skipping Gemini summarisation")
@@ -308,6 +310,8 @@ def _maybe_generate_research_synthesis(
         return
 
     scored = df[df["leg"].isin(["US", "China"])]
+    if "cohort" in scored.columns:
+        scored = scored[scored["cohort"].fillna("core").isin(["core", "newcomer"])]
     console.print("Generating institutional-research synthesis…")
     try:
         synth = gemini.synthesize_research(scored, research_df, as_of, lang=lang)
@@ -339,7 +343,7 @@ def _outcome_for(sd: StockData) -> str:
     if sd.data_source == "error":
         return "error"
     if sd.data_source == "manual":
-        # Pre-IPO and Europe-ref entries — no market fetch attempted.
+        # Pre-IPO entries only — Europe-ref is fetched via arf.fetchers.europe.fetch_europe.
         return "skipped"
     if sd.price is None:
         return "partial"
@@ -818,10 +822,17 @@ def run_pipeline(
         # One-click weekly report auto-generation
         _maybe_generate_weekly_report(as_of, data_dir, report_dir, trigger_source, lang=lang)
 
-        # Automated Weekly SFO Delta & CIO Decision Packet briefings
-        delta_path, packet_path = _maybe_generate_cio_briefings(
-            conn, as_of, report_dir, lang=lang
-        )
+        # Automated Weekly SFO Delta & CIO Decision Packet briefings — full-universe
+        # runs only, so daily leg-scoped Lighthouse runs (--leg China) never overwrite
+        # the Monday weekly briefing aliases in GCS.
+        delta_path: Path | None = None
+        packet_path: Path | None = None
+        if leg is None:
+            delta_path, packet_path = _maybe_generate_cio_briefings(
+                conn, as_of, report_dir, lang=lang
+            )
+        else:
+            log.info("Skipping weekly CIO briefings for leg-scoped run (--leg %s)", leg)
 
         status = "partial" if failed > 0 else "success"
         finish_run(
