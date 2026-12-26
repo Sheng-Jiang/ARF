@@ -19,6 +19,10 @@ log = logging.getLogger(__name__)
 DEFAULT_CNY = 7.20
 DEFAULT_HKD = 7.78
 DEFAULT_TWD = 32.0
+DEFAULT_EUR = 0.92
+DEFAULT_CHF = 0.88
+DEFAULT_DKK = 6.90
+DEFAULT_GBP = 0.79
 
 # Process-wide cache — rates are fetched at most once per pipeline run.
 _cache: dict[str, float] | None = None
@@ -72,6 +76,10 @@ def fetch_fx_rates() -> dict[str, float]:
         "CNY": _yf_rate("USDCNY=X") or DEFAULT_CNY,
         "HKD": _yf_rate("USDHKD=X") or DEFAULT_HKD,
         "TWD": _yf_rate("USDTWD=X") or DEFAULT_TWD,
+        "EUR": _yf_rate("USDEUR=X") or DEFAULT_EUR,
+        "CHF": _yf_rate("USDCHF=X") or DEFAULT_CHF,
+        "DKK": _yf_rate("USDDKK=X") or DEFAULT_DKK,
+        "GBP": _yf_rate("USDGBP=X") or DEFAULT_GBP,
     }
 
 

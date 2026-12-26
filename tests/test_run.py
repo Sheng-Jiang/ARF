@@ -238,3 +238,150 @@ def test_merge_leg_scoped_snapshot_keeps_stored_scores():
     assert nvda["v_score"] == 66.0
     assert nvda["arf"] == 71.3
     assert out.loc[out["leg"] == "China", "arf"].notna().all()
+
+
+def test_fetch_all_includes_watch_and_europe_ref():
+    from datetime import date
+    from unittest.mock import patch
+
+    from arf.config import UniverseEntry
+    from arf.fetchers.base import StockData
+    from arf.run import fetch_all
+
+    universe = [
+        UniverseEntry(ticker="NVDA", name="NVIDIA", leg="US", cohort="core", pool="2026Q3"),
+        UniverseEntry(ticker="LLY", name="Eli Lilly", leg="US", cohort="watch", pool=None),
+        UniverseEntry(ticker="2228.HK", name="XtalPi", leg="China", cohort="watch", pool=None),
+        UniverseEntry(ticker="SIE.DE", name="Siemens", leg="Europe-ref", cohort="watch", pool=None),
+        UniverseEntry(ticker="OPENAI", name="OpenAI", leg="Pre-IPO", cohort="watch", pool=None),
+    ]
+
+    with patch(
+        "arf.run._fetch_one",
+        side_effect=lambda e, d: StockData(ticker=e.ticker, as_of_date=d, price=10.0),
+    ):
+        all_rows = fetch_all(universe, date(2026, 12, 27))
+        assert {r.ticker for r in all_rows} == {"NVDA", "LLY", "2228.HK", "SIE.DE", "OPENAI"}
+
+        eu_rows = fetch_all(universe, date(2026, 12, 27), leg="Europe-ref")
+        assert [r.ticker for r in eu_rows] == ["SIE.DE"]
+
+
+def test_fetch_europe_alias_and_fx_conversion():
+    from datetime import date
+    from unittest.mock import MagicMock, patch
+
+    from arf.config import UniverseEntry
+    from arf.fetchers.europe import fetch_europe, resolve_europe_yf_symbol
+
+    assert resolve_europe_yf_symbol("DSM-FIR") == "DSFIR.AS"
+    assert resolve_europe_yf_symbol("SIE.DE") == "SIE.DE"
+
+    entry = UniverseEntry(
+        ticker="DSM-FIR", name="dsm-firmenich", leg="Europe-ref", cohort="watch", layer="L5"
+    )
+    fake_info = {
+        "currency": "EUR",
+        "financialCurrency": "EUR",
+        "currentPrice": 120.0,
+        "marketCap": 29_000_000_000.0,
+        "enterpriseValue": 31_000_000_000.0,
+        "totalRevenue": 12_000_000_000.0,
+        "grossMargins": 0.42,
+        "returnOnEquity": 0.14,
+        "totalDebt": 3_000_000_000.0,
+        "totalCash": 1_000_000_000.0,
+        "ebitda": 2_000_000_000.0,
+        "operatingIncome": 1_500_000_000.0,
+        "freeCashflow": 1_100_000_000.0,
+    }
+    mock_ticker = MagicMock()
+    with (
+        patch("arf.fetchers.europe._yf_fetch", return_value=(fake_info, mock_ticker)) as mock_fetch,
+        patch("arf.fetchers.europe.get_fx_rates", return_value={"USD": 1.0, "EUR": 0.92}),
+        patch("arf.fetchers.europe.fetch_income_stmt", return_value=None),
+        patch("arf.fetchers.europe.calculate_ev_sales_5yr_percentile", return_value=62.5),
+    ):
+        sd = fetch_europe(entry, date(2026, 12, 27))
+
+    mock_fetch.assert_called_once_with("DSFIR.AS")
+    assert sd.ticker == "DSM-FIR"
+    assert sd.currency == "EUR"
+    assert sd.fx_rate_usd == pytest.approx(0.92)
+    assert sd.market_cap_usd == pytest.approx(29_000_000_000.0 / 0.92)
+    assert sd.ev_usd == pytest.approx(31_000_000_000.0 / 0.92)
+    assert sd.ev_sales_5yr_percentile == pytest.approx(62.5)
+    assert sd.data_source == "yfinance"
+
+
+def test_run_technical_pipeline_uses_market_aware_fetcher_and_scopes(tmp_path):
+    from datetime import date
+    from unittest.mock import patch
+
+    import pandas as pd
+
+    from arf.config import UniverseEntry
+    from arf.run import _run_technical_pipeline
+
+    conn = init_db(tmp_path / "tech.db")
+    as_of = date(2026, 12, 27)
+    universe = [
+        UniverseEntry(ticker="300308.SZ", name="Innolight", leg="China", cohort="core", pool="2026Q3"),
+        UniverseEntry(ticker="UNHELD_W", name="Unheld Watch", leg="US", cohort="watch", pool=None),
+        UniverseEntry(ticker="SIE.DE", name="Siemens", leg="Europe-ref", cohort="watch", pool=None),
+    ]
+    df = pd.DataFrame([
+        {"ticker": "300308.SZ", "market_cap_usd": 1e10, "fx_rate_usd": 7.2, "price": 100.0},
+        {"ticker": "SIE.DE", "market_cap_usd": 2e11, "fx_rate_usd": 0.92, "price": 260.0},
+    ])
+    mock_book = type("Book", (), {"holdings": [], "watchlist": [type("W", (), {"ticker": "SIE.DE"})()]})()
+
+    called_tickers: list[str] = []
+
+    def _fake_prices(ticker, start_date, end_date, adjust="qfq"):
+        called_tickers.append(ticker)
+        return pd.DataFrame()
+
+    with (
+        patch("arf.cio_book.load_cio_book", return_value=mock_book),
+        patch("arf.fetchers.prices.fetch_daily_prices_any", side_effect=_fake_prices),
+    ):
+        _run_technical_pipeline(conn, df, universe, as_of)
+
+    assert set(called_tickers) == {"300308.SZ", "SIE.DE"}
+    conn.close()
+
+
+def test_maybe_generate_cio_briefings_writes_both_markdowns(tmp_path):
+    from datetime import date
+
+    import pandas as pd
+
+    from arf.db import upsert_snapshot
+    from arf.run import _maybe_generate_cio_briefings
+
+    conn = init_db(tmp_path / "brief.db")
+    d1, d2 = date(2026, 12, 20), date(2026, 12, 27)
+    for dt, arf_val in ((d1, 50.0), (d2, 65.0)):
+        upsert_snapshot(
+            conn,
+            pd.DataFrame([
+                {
+                    "ticker": "NVDA", "as_of_date": dt, "leg": "US", "cohort": "core",
+                    "layer": "L2", "name": "NVIDIA", "price": 130.0, "market_cap_usd": 3e12,
+                    "free_cash_flow": 5e10, "roe": 0.90, "ps_ratio": 20.0, "e_score": 90.0,
+                    "v_score": 45.0, "arf": arf_val, "decile": 4, "froth_flag": False,
+                    "solvency_stress_flag": False, "eps_2yr_cagr": 0.30,
+                    "revenue_yoy_growth": 0.60, "implied_growth": 0.08,
+                    "currency": "USD", "fx_rate_usd": 1.0,
+                }
+            ]),
+            dt,
+        )
+
+    delta_path, packet_path = _maybe_generate_cio_briefings(conn, d2, tmp_path / "reports", lang="en")
+    assert delta_path is not None and delta_path.exists()
+    assert packet_path is not None and packet_path.exists()
+    assert "Monday SFO Briefing" in delta_path.read_text(encoding="utf-8")
+    assert "AI-CIO Autonomous Decision Packet" in packet_path.read_text(encoding="utf-8")
+    conn.close()

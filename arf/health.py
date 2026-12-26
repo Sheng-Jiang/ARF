@@ -280,10 +280,15 @@ def coverage_report(
         as_of = raw.date() if isinstance(raw, datetime) else raw
 
     legs: dict[str, LegCoverage] = {}
+    scored_pool = (
+        df[df["cohort"].fillna("core").isin(["core", "newcomer"])]
+        if "cohort" in df.columns
+        else df
+    )
     for leg_name in ("US", "China"):
-        if "leg" not in df.columns:
+        if "leg" not in scored_pool.columns:
             break
-        g = df[df["leg"] == leg_name]
+        g = scored_pool[scored_pool["leg"] == leg_name]
         if g.empty:
             continue
         legs[leg_name] = _leg_coverage(leg_name, g)

@@ -29,9 +29,9 @@ steps:
         gcloud run jobs $$ACTION ${_JOB} \
           --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_JOB} \
           --region=${_REGION} \
-          --memory=1Gi \
-          --cpu=1 \
-          --task-timeout=30m \
+          --memory=2Gi \
+          --cpu=2 \
+          --task-timeout=45m \
           --max-retries=1 \
           --set-env-vars=OUTPUT_TARGET=gcs,GCS_BUCKET=${_GCS_BUCKET},GCS_DB_OBJECT=arf.db,TRIGGER_SOURCE=scheduler \
           --update-secrets=GEMINI_API_KEY=gemini-api-key:latest,ARF_CHINA_PROXY=china-data-proxy:latest

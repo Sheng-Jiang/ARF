@@ -112,6 +112,21 @@ class TestCoverage:
         assert not report.overall_ok
         assert report.legs == {}
 
+    def test_coverage_excludes_unscored_watch_cohort(self):
+        rows = [_snap_row(f"T{i}", cohort="core") for i in range(5)]
+        rows.extend(
+            [
+                _snap_row(f"W{i}", cohort="watch", arf=float("nan"), e_score=float("nan"), v_score=float("nan"), decile=None)
+                for i in range(5)
+            ]
+        )
+        report = coverage_report(pd.DataFrame(rows), as_of=date(2026, 7, 6))
+        leg = report.legs["US"]
+        assert leg.n_tickers == 5
+        assert leg.n_scored == 5
+        assert leg.scored_rate == 1.0
+        assert report.overall_ok
+
 
 # ── Calibration ──────────────────────────────────────────────────────────────
 

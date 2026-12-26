@@ -26,6 +26,7 @@ from arf.db import (
 )
 from arf.fetchers.base import StockData
 from arf.fetchers.china import fetch_china
+from arf.fetchers.europe import fetch_europe
 from arf.fetchers.us import fetch_us
 from arf.reporting import write_report
 from arf.scoring import compute_arf
@@ -77,8 +78,10 @@ def _fetch_one(entry: UniverseEntry, as_of: date) -> StockData:
             return fetch_us(entry, as_of)
         elif entry.leg == "China":
             return fetch_china(entry, as_of)
+        elif entry.leg == "Europe-ref":
+            return fetch_europe(entry, as_of)
         else:
-            # Pre-IPO and Europe-ref: return null data
+            # Pre-IPO: manual tier only, no market fetch
             return StockData(ticker=entry.ticker, as_of_date=as_of,
                              data_source="manual")
     except Exception as exc:
@@ -91,19 +94,19 @@ def fetch_all(
     as_of: date,
     leg: str | None = None,
 ) -> list[StockData]:
-    """Fetch market data for in-pool US/China names; Pre-IPO passes through as
-    manual rows. Watchlist names (pool=null, not Pre-IPO) are not fetched this
-    quarter — they are rotation candidates only.
+    """Fetch market data for US, China, and Europe-ref entries (including watch
+    names); Pre-IPO passes through as manual rows.
+
+    Watchlist and Europe-ref rows are kept out of core/newcomer percentile
+    rankings inside ``compute_arf``, while still populating live multiples,
+    S-Flag solvency ratios, and reverse-DCF g* for memos and theme tables.
 
     If leg is specified, only entries matching that leg are fetched.
     """
     results: list[StockData] = []
     to_fetch = [
         e for e in universe
-        if (
-            (e.pool is not None and e.leg in ("US", "China"))
-            or (e.leg == "Pre-IPO" and (leg is None or leg == "Pre-IPO"))
-        )
+        if e.leg in ("US", "China", "Europe-ref", "Pre-IPO")
         and (leg is None or e.leg == leg)
     ]
     with ThreadPoolExecutor(max_workers=12) as pool:
@@ -435,22 +438,39 @@ def _run_technical_pipeline(
     """
     from datetime import timedelta
 
+    from arf.cio_book import book_held_tickers, book_watch_tickers, load_cio_book
     from arf.db import upsert_daily_prices, upsert_technical_metrics
-    from arf.fetchers.akshare import fetch_daily_prices
+    from arf.fetchers.europe import resolve_europe_yf_symbol
+    from arf.fetchers.prices import fetch_daily_prices_any
     from arf.technical import (
         calculate_chip_distribution,
         calculate_technical_indicators,
         score_stock_technical,
     )
-    
+
+    cio_book_tickers: set[str] = set()
+    try:
+        book = load_cio_book()
+        cio_book_tickers = set(book_held_tickers(book)) | set(book_watch_tickers(book))
+    except Exception as exc:
+        log.warning("Could not load CIO book for technical pipeline scoping: %s", exc)
+
     scored_stocks = [
         e for e in universe
-        if (e.leg == leg if leg else e.leg in ("US", "China"))
+        if (
+            e.pool is not None
+            and (e.leg == leg if leg else e.leg in ("US", "China"))
+        )
+        or (
+            e.ticker.upper() in cio_book_tickers
+            and e.leg in ("US", "China", "Europe-ref")
+            and (leg is None or e.leg == leg)
+        )
     ]
     if not scored_stocks:
         return
-        
-    console.print(f"Running technical pipeline for {len(scored_stocks)} scored universe stocks...")
+
+    console.print(f"Running technical pipeline for {len(scored_stocks)} universe/book stocks...")
     tech_rows = []
     
     # Estimate outstanding shares for each stock from the fundamental snapshot
@@ -476,13 +496,19 @@ def _run_technical_pipeline(
     for entry in scored_stocks:
         ticker = entry.ticker
         try:
-            # 1. Fetch daily prices (A-shares from AkShare, others from yfinance)
-            if entry.leg == "China" and (ticker.endswith(".SZ") or ticker.endswith(".SH")):
-                prices_df = fetch_daily_prices(ticker, start_str, end_str, adjust="qfq")
-                is_a_share = True
-            else:
-                prices_df = fetch_daily_prices_yf(ticker, start_str, end_str)
-                is_a_share = False
+            # 1. Fetch daily prices with market-aware fallbacks:
+            #    A-shares: AkShare/Tencent -> Baostock fallback (Cloud Run safe)
+            #    HK: yfinance -> AkShare fallback (new listings)
+            #    US/EU: yfinance with Yahoo alias mapping
+            fetch_symbol = (
+                resolve_europe_yf_symbol(ticker)
+                if entry.leg == "Europe-ref"
+                else ticker
+            )
+            prices_df = fetch_daily_prices_any(fetch_symbol, start_str, end_str, adjust="qfq")
+            if not prices_df.empty and fetch_symbol != ticker:
+                prices_df["ticker"] = ticker
+            is_a_share = entry.leg == "China" and ticker.endswith((".SZ", ".SH"))
                 
             if prices_df.empty:
                 log.warning("No daily prices returned for %s in technical pipeline", ticker)
@@ -560,7 +586,7 @@ def _run_research_pipeline(
 
     scored_stocks = [
         e for e in universe
-        if (e.leg == leg if leg else e.leg in ("US", "China"))
+        if e.pool is not None and (e.leg == leg if leg else e.leg in ("US", "China"))
     ]
     if not scored_stocks:
         return
@@ -608,6 +634,50 @@ def _run_value_chain_pipeline(conn, df: pd.DataFrame, as_of: date) -> None:
     rows = compute_value_chain(as_of, market_caps)
     upsert_value_chain(conn, as_of, rows)
     console.print(f"Persisted {len(rows)} 双价值链 layer/leg rows for {as_of}")
+
+
+def _maybe_generate_cio_briefings(
+    conn,
+    as_of: date,
+    report_dir: Path,
+    lang: str = "en",
+) -> tuple[Path | None, Path | None]:
+    """Emit Monday-ready Weekly Delta and Autonomous CIO Decision Packet markdowns.
+
+    Failures here MUST NOT crash the pipeline. Returns ``(delta_path, packet_path)``
+    for GCS upload by the caller.
+    """
+    report_dir.mkdir(parents=True, exist_ok=True)
+    delta_path: Path | None = None
+    packet_path: Path | None = None
+
+    try:
+        from arf.alerts import compute_weekly_delta, render_weekly_briefing_markdown
+
+        delta = compute_weekly_delta(conn, as_of=as_of)
+        delta_md = render_weekly_briefing_markdown(delta, lang=lang)
+        delta_path = report_dir / f"weekly_delta_{as_of}.md"
+        delta_path.write_text(delta_md, encoding="utf-8")
+        console.print(f"Weekly delta briefing written: {delta_path}")
+    except ValueError as exc:
+        log.info("Skipping weekly delta briefing for %s: %s", as_of, exc)
+    except Exception:
+        log.exception("Weekly delta briefing generation failed — continuing pipeline")
+
+    try:
+        from arf.agent.cio_loop import build_cio_decision_packet
+
+        packet = build_cio_decision_packet(conn, as_of=as_of, lang=lang)
+        packet_path = report_dir / f"cio_packet_{as_of}.md"
+        packet_path.write_text(packet.markdown_brief, encoding="utf-8")
+        console.print(
+            f"CIO decision packet written: {packet_path} "
+            f"({len(packet.watchdog_alerts)} alerts, {len(packet.proposals)} proposals)"
+        )
+    except Exception:
+        log.exception("CIO decision packet generation failed — continuing pipeline")
+
+    return delta_path, packet_path
 
 
 def _run_forecast_pipeline(conn, as_of: date) -> None:
@@ -748,6 +818,11 @@ def run_pipeline(
         # One-click weekly report auto-generation
         _maybe_generate_weekly_report(as_of, data_dir, report_dir, trigger_source, lang=lang)
 
+        # Automated Weekly SFO Delta & CIO Decision Packet briefings
+        delta_path, packet_path = _maybe_generate_cio_briefings(
+            conn, as_of, report_dir, lang=lang
+        )
+
         status = "partial" if failed > 0 else "success"
         finish_run(
             conn, run_id=run_id, status=status,
@@ -764,6 +839,12 @@ def run_pipeline(
             thermo_html = report_dir / "thermometer.html"
             if thermo_html.exists():
                 storage.upload_artifact(thermo_html, "reports/thermometer.html")
+            if delta_path is not None and delta_path.exists():
+                storage.upload_artifact(delta_path, f"reports/weekly_delta_{as_of}.md")
+                storage.upload_artifact(delta_path, "reports/latest_weekly_delta.md")
+            if packet_path is not None and packet_path.exists():
+                storage.upload_artifact(packet_path, f"reports/cio_packet_{as_of}.md")
+                storage.upload_artifact(packet_path, "reports/latest_cio_packet.md")
             console.print("Synced artifacts to GCS")
 
         _print_health_summary(df, as_of)
