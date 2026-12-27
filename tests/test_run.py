@@ -334,7 +334,11 @@ def test_run_technical_pipeline_uses_market_aware_fetcher_and_scopes(tmp_path):
         {"ticker": "300308.SZ", "market_cap_usd": 1e10, "fx_rate_usd": 7.2, "price": 100.0},
         {"ticker": "SIE.DE", "market_cap_usd": 2e11, "fx_rate_usd": 0.92, "price": 260.0},
     ])
-    mock_book = type("Book", (), {"holdings": [], "watchlist": [type("W", (), {"ticker": "SIE.DE"})()]})()
+    mock_book = type(
+        "Book",
+        (),
+        {"holdings": [], "portfolios": [], "watchlist": [type("W", (), {"ticker": "SIE.DE"})()]},
+    )()
 
     called_tickers: list[str] = []
 

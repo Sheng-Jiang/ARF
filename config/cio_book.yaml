@@ -1,58 +1,152 @@
-# ARF 2.0 CIO Book — Track 1 Starter Holdings & High-Conviction Watchlist
+# ARF 2.0 CIO Book — Dual Operational Portfolios & High-Conviction Watchlist
 #
-# Single source of truth for the Autonomous CIO Watchdog & weekly Decision Packet.
-# Replace these representative 3-pole starter weights with your actual holdings,
-# share counts, cost bases, and thesis kill conditions at any time.
+# Single source of truth for:
+#   1. Live dual-track operational portfolios (China A+HK ¥100K & US $10K),
+#      selected from the Sunday 2026-12-20 native ARFModel + ARFForecastModel
+#      + G1-G4 risk-gate ranking and filled at verified Monday 2026-12-21 closes.
+#   2. Autonomous CIO Watchdog & weekly Decision Packet monitoring.
 #
-# Keeping this list focused drops Watchdog alerts from ~148 universe-wide flags
-# to a sharp, actionable Monday morning briefing.
+# Edit shares, cost bases, cash reserves, or custom kill_conditions anytime.
 
 schema_version: 1
 updated_at: "2026-12-27"
 
-holdings:
-  - ticker: NVDA
-    leg: US
-    weight_target: 0.15
-    currency: USD
-    thesis: "Core L2 GPU/networking cash compounder; monitor ROE vs CapEx cycle."
-  - ticker: TSM
-    leg: US
-    weight_target: 0.12
-    currency: USD
-    thesis: "Foundry + CoWoS physical monopoly bridging US hyperscalers and AI silicon."
-  - ticker: MSFT
-    leg: US
-    weight_target: 0.12
-    currency: USD
-    thesis: "Balance-sheet-funded L3/L5 enterprise AI distribution leader."
-  - ticker: AVGO
-    leg: US
-    weight_target: 0.10
-    currency: USD
-    thesis: "Custom ASIC + Ethernet switching compounder with disciplined FCF return."
-  - ticker: ASML
-    leg: US
-    weight_target: 0.08
-    currency: USD
-    thesis: "EU lithography chokepoint (ADR line) anchoring long-run leading-edge supply."
-  - ticker: 0700.HK
+portfolios:
+  - id: cn_hk_100k
+    name: "中国 A+H AI 复利组合 (¥100K)"
     leg: China
-    weight_target: 0.12
-    currency: HKD
-    thesis: "Cash-generative China L5 ecosystem compounder with conservative valuation."
-  - ticker: 300308.SZ
-    leg: China
-    weight_target: 0.08
     currency: CNY
-    thesis: "Global 800G/1.6T optical transceiver leader; monitor customer CapEx & FX."
-  - ticker: LLY
+    inception_date: "2026-12-21"
+    initial_capital: 100000.0
+    cash_reserve: 6307.74
+    benchmark: "510300.SH"
+    mandate_path: "config/mandate_cn_hk.yaml"
+    holdings:
+      - ticker: "300308.SZ"
+        leg: China
+        weight_target: 0.18
+        shares: 40
+        cost_basis: 445.58
+        currency: CNY
+        cost_fx_rate: 1.0
+        thesis: "#1 China native ARF+Forecast blend (+0.535); 800G/1.6T optical leader, ROE 35.8%, fPE 20.5."
+      - ticker: "300502.SZ"
+        leg: China
+        weight_target: 0.20
+        shares: 100
+        cost_basis: 195.50
+        currency: CNY
+        cost_fx_rate: 1.0
+        thesis: "#2 China native blend (+0.515); D10 deep-value optical compounder, ROE 49.6%, fPE 18.9."
+      - ticker: "688111.SH"
+        leg: China
+        weight_target: 0.17
+        shares: 80
+        cost_basis: 218.52
+        currency: CNY
+        cost_fx_rate: 1.0
+        thesis: "#4 China native blend (+0.475); L5 enterprise AI SaaS anchor, E=91.1, ROE 18.8%."
+      - ticker: "002463.SZ"
+        leg: China
+        weight_target: 0.12
+        shares: 150
+        cost_basis: 80.66
+        currency: CNY
+        cost_fx_rate: 1.0
+        thesis: "AI server PCB compounder; G1-G4 PASSED, blend +0.230, ROE 31.5%, fPE 23.5."
+      - ticker: "688008.SH"
+        leg: China
+        weight_target: 0.12
+        shares: 80
+        cost_basis: 147.40
+        currency: CNY
+        cost_fx_rate: 1.0
+        thesis: "DDR5 / PCIe retimer AI interconnect silicon; E=84.4, ROE 18.5%, G1-G4 PASSED."
+      - ticker: "0700.HK"
+        leg: China
+        weight_target: 0.15
+        shares: 50
+        cost_basis: 349.40
+        currency: HKD
+        cost_fx_rate: 0.85555
+        thesis: "HKEX L5 cash-compounder ecosystem anchor (HKD->CNY inception FX 0.85555)."
+
+  - id: us_10k
+    name: "美股 AI 复利组合 ($10K)"
     leg: US
-    weight_target: 0.08
     currency: USD
-    thesis: "Metabolic GLP-1 + oral small-molecule leader integrating AI drug discovery."
+    inception_date: "2026-12-21"
+    initial_capital: 10000.0
+    cash_reserve: 371.66
+    benchmark: "SPY"
+    mandate_path: "config/mandate_us.yaml"
+    holdings:
+      - ticker: MU
+        leg: US
+        weight_target: 0.16
+        shares: 2
+        cost_basis: 800.00
+        currency: USD
+        cost_fx_rate: 1.0
+        thesis: "#1 US native ARF+Forecast blend (+0.950); D9 HBM/memory leader, ROE 104.5%, fPE 3.9."
+      - ticker: GOOGL
+        leg: US
+        weight_target: 0.17
+        shares: 6
+        cost_basis: 290.16
+        currency: USD
+        cost_fx_rate: 1.0
+        thesis: "#3 US native blend (+0.690); L5/TPU full-stack cash compounder, ROE 44.3%, fPE 18.3."
+      - ticker: NVDA
+        leg: US
+        weight_target: 0.18
+        shares: 13
+        cost_basis: 141.44
+        currency: USD
+        cost_fx_rate: 1.0
+        thesis: "#4 US native blend (+0.555); core L2 GPU/networking monopoly, E=97.8, ROE 117.4%, fPE 8.5."
+      - ticker: AVGO
+        leg: US
+        weight_target: 0.16
+        shares: 4
+        cost_basis: 399.79
+        currency: USD
+        cost_fx_rate: 1.0
+        thesis: "#5 US native blend (+0.505); custom ASIC + Ethernet switching, E=88.9, ROE 46.9%."
+      - ticker: TSM
+        leg: US
+        weight_target: 0.11
+        shares: 3
+        cost_basis: 358.04
+        currency: USD
+        cost_fx_rate: 1.0
+        thesis: "#7 US native blend (+0.435); foundry + CoWoS physical monopoly, ROE 41.9%, fPE 15.2."
+      - ticker: VRT
+        leg: US
+        weight_target: 0.12
+        shares: 6
+        cost_basis: 195.08
+        currency: USD
+        cost_fx_rate: 1.0
+        thesis: "#9 US native blend (+0.340); AI data-center power & cooling infrastructure, ROE 46.6%."
+      - ticker: ORCL
+        leg: US
+        weight_target: 0.06
+        shares: 5
+        cost_basis: 120.98
+        currency: USD
+        cost_fx_rate: 1.0
+        thesis: "#10 US native blend (+0.330); L5 database & cloud AI backlog compounder, ROE 31.6%, fPE 11.1."
+
+holdings: []
 
 watchlist:
+  - ticker: LLY
+    leg: US
+    thesis: "Metabolic GLP-1 + oral small-molecule leader integrating AI drug discovery."
+  - ticker: ASML
+    leg: US
+    thesis: "EU lithography chokepoint (ADR line) anchoring long-run leading-edge supply."
   - ticker: RXRX
     leg: US
     thesis: "Closed-loop automated wet-lab AI biotech bellwether (10-pt scorecard)."
@@ -82,4 +176,3 @@ watchlist:
     thesis: "S-Flag solvency stress canary for leveraged neocloud debt/RVG exposure."
 
 default_shocks: {}
-

@@ -114,13 +114,19 @@ def _hk_symbol(ticker: str) -> str:
     reraise=True,
 )
 def fetch_hk_daily_prices_raw(symbol: str, start_date: str, end_date: str, adjust: str = "qfq") -> pd.DataFrame:
-    """Fetch HK daily history from Eastmoney via AkShare ``stock_hk_hist`` with retry.
+    """Fetch HK daily history from Eastmoney via AkShare with retry.
+
+    AkShare 1.20.46 renamed ``stock_hk_hist`` to ``stock_hk_hist_em``; resolve
+    whichever function the installed version exposes.
 
     ``start_date``/``end_date`` are ``YYYYMMDD`` strings (Eastmoney format).
     """
     log.info(f"Fetching HK daily prices for {symbol} from {start_date} to {end_date} (adjust={adjust})")
+    fn = getattr(ak, "stock_hk_hist_em", None) or getattr(ak, "stock_hk_hist", None)
+    if fn is None:
+        raise AttributeError("AkShare exposes neither stock_hk_hist_em nor stock_hk_hist")
     with use_china_proxy():
-        return ak.stock_hk_hist(
+        return fn(
             symbol=symbol, period="daily", start_date=start_date, end_date=end_date, adjust=adjust
         )
 

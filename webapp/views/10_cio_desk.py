@@ -85,12 +85,24 @@ if as_of != selected_date:
     )
 
 try:
+    import yaml
+    from pydantic import ValidationError
+
     from arf.cio import (
         build_cockpit,
+        cn_hk_mandate_path,
         default_mandate_path,
         fetch_benchmark,
+        normalize_prices_to_currency,
         replay_window,
         run_replay,
+        us_mandate_path,
+    )
+    from arf.cio_book import (
+        DEFAULT_CIO_BOOK_PATH,
+        evaluate_portfolio_mtm,
+        get_portfolio,
+        load_cio_book,
     )
     from arf.fund import load_spec
 except Exception as exc:  # noqa: BLE001 — the page must explain a broken install
@@ -104,7 +116,53 @@ except Exception as exc:  # noqa: BLE001 — the page must explain a broken inst
     )
     st.stop()
 
-mandate_path = default_mandate_path()
+_cio_book_top = None
+try:
+    _cio_book_top = load_cio_book(DEFAULT_CIO_BOOK_PATH)
+except (ValidationError, ValueError, yaml.YAMLError) as exc:
+    st.warning(
+        tr(
+            f"无法解析 `config/cio_book.yaml`：{exc}",
+            f"Could not parse `config/cio_book.yaml`: {exc}",
+        )
+    )
+
+_MODE_OPTIONS = [
+    ("cn_hk_100k", tr("🇨🇳 中国 A+H 组合 (¥100K · 建仓 2026-12-21)", "🇨🇳 China A+HK Portfolio (¥100K · Since 2026-12-21)")),
+    ("us_10k", tr("🇺🇸 美股组合 ($10K · 建仓 2026-12-21)", "🇺🇸 US Portfolio ($10K · Since 2026-12-21)")),
+    ("ls_benchmark", tr("⚖️ ARF 美股多空基准 ($100K · 120D)", "⚖️ ARF US L/S Benchmark ($100K · 120D)")),
+]
+_mode_labels = dict(_MODE_OPTIONS)
+active_mode = st.radio(
+    tr("组合与模拟委托", "Portfolio & Simulation Mandate"),
+    options=[k for k, _ in _MODE_OPTIONS],
+    index=0 if get_portfolio(_cio_book_top, "cn_hk_100k") is not None else 2,
+    horizontal=True,
+    format_func=lambda k: _mode_labels[k],
+    key="cio_portfolio_mode",
+)
+
+active_portfolio = (
+    get_portfolio(_cio_book_top, active_mode)
+    if active_mode in ("cn_hk_100k", "us_10k")
+    else None
+)
+if active_mode == "cn_hk_100k":
+    mandate_path = cn_hk_mandate_path()
+    base_currency = "CNY"
+    base_symbol = "¥"
+    benchmark_ticker = "510300.SH"
+elif active_mode == "us_10k":
+    mandate_path = us_mandate_path()
+    base_currency = "USD"
+    base_symbol = "$"
+    benchmark_ticker = "SPY"
+else:
+    mandate_path = default_mandate_path()
+    base_currency = "USD"
+    base_symbol = "$"
+    benchmark_ticker = "SPY"
+
 if not mandate_path.exists():
     st.error(tr(f"找不到 ARF 委托文件：{mandate_path}", f"ARF mandate file not found: {mandate_path}"))
     st.stop()
@@ -122,8 +180,8 @@ except Exception as exc:  # noqa: BLE001
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def _cached_benchmark(start_iso: str, end_iso: str) -> pd.DataFrame:
-    return fetch_benchmark("SPY", date.fromisoformat(start_iso), date.fromisoformat(end_iso))
+def _cached_benchmark(ticker: str, start_iso: str, end_iso: str) -> pd.DataFrame:
+    return fetch_benchmark(ticker, date.fromisoformat(start_iso), date.fromisoformat(end_iso))
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -181,44 +239,111 @@ def _price_symbol(ticker: object, currency: object = None) -> str:
 
 
 snapshot_df = data.load_snapshot(as_of)
-us_rows = snapshot_df[snapshot_df["leg"] == "US"] if "leg" in snapshot_df.columns else snapshot_df
-if "cohort" in us_rows.columns:
-    us_rows = us_rows[us_rows["cohort"].fillna("core").isin(["core", "newcomer"])]
-universe = tuple(sorted(us_rows["ticker"].dropna().unique()))
-start_iso, _ = replay_window(as_of, days=120)
+if active_mode == "cn_hk_100k":
+    leg_rows = snapshot_df[snapshot_df["leg"] == "China"] if "leg" in snapshot_df.columns else snapshot_df
+    if "cohort" in leg_rows.columns:
+        leg_rows = leg_rows[leg_rows["cohort"].fillna("core").isin(["core", "newcomer"])]
+    leg_rows = leg_rows[leg_rows["ticker"].astype(str).str.endswith((".SH", ".SZ", ".HK"))]
+    start_iso = "2026-12-18"
+else:
+    leg_rows = snapshot_df[snapshot_df["leg"] == "US"] if "leg" in snapshot_df.columns else snapshot_df
+    if "cohort" in leg_rows.columns:
+        leg_rows = leg_rows[leg_rows["cohort"].fillna("core").isin(["core", "newcomer"])]
+    start_iso = "2026-12-18" if active_mode == "us_10k" else replay_window(as_of, days=120)[0]
 
-prices = data.load_price_history(universe, date.fromisoformat(start_iso), as_of)
+universe = tuple(sorted(leg_rows["ticker"].dropna().unique()))
+load_start_dt = date.fromisoformat(start_iso)
+prices_raw = data.load_price_history(universe, load_start_dt, as_of)
+
+# Build latest MTM price map for operational portfolios from loaded DuckDB bars.
+_all_book_tickers: tuple[str, ...] = tuple(
+    sorted(
+        {
+            h.ticker
+            for p in (_cio_book_top.portfolios if _cio_book_top is not None else [])
+            for h in p.holdings
+        }
+    )
+)
+_book_prices = (
+    data.load_price_history(_all_book_tickers, date(2026, 12, 18), as_of)
+    if _all_book_tickers
+    else {}
+)
+_latest_price_map: dict[str, tuple[date, float]] = {}
+for _tk, _pf in _book_prices.items():
+    if _pf is not None and not _pf.empty:
+        _last_row = _pf.sort_values("date").iloc[-1]
+        _c_val = _last_row.get("close")
+        if pd.notna(_c_val) and float(_c_val) > 0:
+            _latest_price_map[_tk.upper()] = (pd.Timestamp(_last_row["date"]).date(), float(_c_val))
+
+_mtm_by_id: dict[str, dict] = {}
+if _cio_book_top is not None:
+    for _p in _cio_book_top.portfolios:
+        _mtm_by_id[_p.id] = evaluate_portfolio_mtm(_p, snapshot_df, latest_prices=_latest_price_map)
+active_mtm = _mtm_by_id.get(active_mode)
+
+prices: dict[str, pd.DataFrame] = {}
 # The ARF price table can lag the snapshot date (a Sunday snapshot, or a run
-# whose US fetch failed). End the replay on the last date every name has a
-# bar: the engine refuses to value a held name without a mark.
+# whose fetch failed). End the replay on the last date every name has a bar.
 coverage_ends = [
-    frame["date"].max() for frame in prices.values() if not frame.empty
+    frame["date"].max() for frame in prices_raw.values() if not frame.empty
 ]
 if not coverage_ends:
     end_iso = as_of.isoformat()
-    st.error(tr("所选区间没有美股日线数据，回放无法运行。", "No US daily bars in the selected window; the replay cannot run."))
-else:
-    end_iso = pd.Timestamp(min(coverage_ends)).date().isoformat()
-    if end_iso < as_of.isoformat():
-        st.caption(
+    if active_mtm is None:
+        st.error(
             tr(
-                f"美股日线覆盖至 **{end_iso}**（快照日 {as_of}），回放在此截止。",
-                f"US daily bars cover through **{end_iso}** (snapshot date {as_of}); the replay ends there.",
+                f"所选区间没有 {benchmark_ticker} 对应的日线数据，回放无法运行。",
+                f"No daily bars in the selected window for {benchmark_ticker}; the replay cannot run.",
             )
         )
-    try:
-        benchmark = _cached_benchmark(start_iso, end_iso)
-        if benchmark is None or benchmark.empty:
-            raise RuntimeError(tr("SPY 没有返回任何交易日", "SPY returned no trading days"))
-        prices["SPY"] = benchmark
-    except Exception as exc:  # noqa: BLE001 — a missing benchmark blocks the replay
-        st.error(tr(f"无法获取 SPY 基准数据，回放暂停：{exc}", f"Unable to fetch SPY benchmark data; replay paused: {exc}"))
+    else:
+        st.info(
+            tr(
+                "当前数据库暂未同步建仓日以来的全部日线，下方优先展示实时持仓账本（MTM）。",
+                "Recent daily bars since inception are not yet synced into DuckDB; showing the live MTM portfolio ledger below.",
+            )
+        )
+else:
+    end_iso = pd.Timestamp(min(coverage_ends)).date().isoformat()
+    if end_iso < start_iso:
+        st.info(
+            tr(
+                f"本地/云端日线覆盖至 **{end_iso}**（早于模拟起点 {start_iso}）；"
+                "周度管道同步后将自动运行 `arf.fund` 回放，下方展示实时持仓账本（MTM）。",
+                f"Daily bars cover through **{end_iso}** (before simulation start {start_iso}); "
+                "`arf.fund` replay will activate automatically after the weekly sync. Showing live MTM ledger below.",
+            )
+        )
+    else:
+        if end_iso < as_of.isoformat():
+            st.caption(
+                tr(
+                    f"日线覆盖至 **{end_iso}**（快照日 {as_of}），回放在此截止。",
+                    f"Daily bars cover through **{end_iso}** (snapshot date {as_of}); the replay ends there.",
+                )
+            )
+        try:
+            benchmark = _cached_benchmark(benchmark_ticker, start_iso, end_iso)
+            if benchmark is None or benchmark.empty:
+                raise RuntimeError(tr(f"{benchmark_ticker} 没有返回任何交易日", f"{benchmark_ticker} returned no trading days"))
+            align_dates = [pd.Timestamp(d).date() for d in benchmark["date"].tolist()]
+            prices = normalize_prices_to_currency(
+                prices_raw,
+                target_currency=base_currency,
+                align_dates=align_dates,
+            )
+            prices[benchmark_ticker] = benchmark
+        except Exception as exc:  # noqa: BLE001 — a missing benchmark blocks the replay
+            st.error(tr(f"无法获取 {benchmark_ticker} 基准数据，回放暂停：{exc}", f"Unable to fetch {benchmark_ticker} benchmark data; replay paused: {exc}"))
 
 replay = None
 cockpit = None
-if "SPY" in prices and universe and end_iso >= start_iso:
+if benchmark_ticker in prices and universe and end_iso >= start_iso:
     try:
-        with st.spinner(tr("正在回放 ARF Thematic 委托…", "Replaying the ARF Thematic mandate…")):
+        with st.spinner(tr(f"正在回放 {spec.name} 委托…", f"Replaying the {spec.name} mandate…")):
             replay = _cached_replay(
                 data.load_snapshot_history(),
                 tuple(sorted(prices.items())),
@@ -233,6 +358,7 @@ if "SPY" in prices and universe and end_iso >= start_iso:
                 snapshot_df=snapshot_df,
                 spec_path=mandate_path,
                 lang=get_current_lang(),
+                currency=base_currency,
             )
     except Exception as exc:  # noqa: BLE001 — surface the real failure
         st.error(tr(f"回放失败：{exc}", f"Replay failed: {exc}"))
@@ -243,35 +369,64 @@ if "SPY" in prices and universe and end_iso >= start_iso:
 # ---------------------------------------------------------------------------
 
 kpis = cockpit.kpis if cockpit is not None else {}
+_sym = kpis.get("currency_symbol", base_symbol) if kpis else base_symbol
+_mtm_sum = active_mtm["summary"] if active_mtm is not None else None
 
 col1, col2, col3, col4, col5, col6 = st.columns(6)
 with col1:
-    st.metric(
-        tr("💰 基金总净值 (NAV)", "💰 Fund NAV"),
-        f"${kpis['nav']:,.0f}" if kpis else "—",
-        f"{kpis['total_return']:+.2%}" if kpis else None,
-        help=tr("回放窗口期末清算资产总值", "Total liquidation value at the end of the replay window"),
-    )
+    if _mtm_sum is not None:
+        st.metric(
+            tr("💰 实盘组合净值 (NAV)", "💰 Operational NAV"),
+            f"{_mtm_sum['currency_symbol']}{_mtm_sum['nav']:,.2f}",
+            f"{_mtm_sum['total_return_pct']:+.2%}",
+            help=tr(
+                f"建仓日 {_mtm_sum['inception_date']} · 初始本金 {_mtm_sum['currency_symbol']}{_mtm_sum['initial_capital']:,.0f}",
+                f"Inception {_mtm_sum['inception_date']} · Initial {_mtm_sum['currency_symbol']}{_mtm_sum['initial_capital']:,.0f}",
+            ),
+        )
+    else:
+        st.metric(
+            tr("💰 基金总净值 (NAV)", "💰 Fund NAV"),
+            f"{_sym}{kpis['nav']:,.0f}" if kpis else "—",
+            f"{kpis['total_return']:+.2%}" if kpis else None,
+            help=tr("回放窗口期末清算资产总值", "Total liquidation value at the end of the replay window"),
+        )
 with col2:
-    st.metric(
-        tr("💵 现金储备", "💵 Cash Reserve"),
-        f"${kpis['cash']:,.0f}" if kpis else "—",
-        f"{kpis['cash_pct']:.1%}" if kpis and kpis.get("cash_pct") is not None else None,
-        help=tr("现金 / NAV", "Cash / NAV"),
-    )
+    if _mtm_sum is not None:
+        st.metric(
+            tr("💵 现金储备", "💵 Cash Reserve"),
+            f"{_mtm_sum['currency_symbol']}{_mtm_sum['cash_reserve']:,.2f}",
+            f"{_mtm_sum['cash_pct']:.1%}",
+            help=tr("未投入现金 / 组合总净值", "Cash reserve / Operational NAV"),
+        )
+    else:
+        st.metric(
+            tr("💵 现金储备", "💵 Cash Reserve"),
+            f"{_sym}{kpis['cash']:,.0f}" if kpis else "—",
+            f"{kpis['cash_pct']:.1%}" if kpis and kpis.get("cash_pct") is not None else None,
+            help=tr("现金 / NAV", "Cash / NAV"),
+        )
 with col3:
-    st.metric(
-        tr("⚖️ 净敞口", "⚖️ Net Exposure"),
-        f"{kpis['net_exposure']:+.1%}" if kpis and kpis.get("net_exposure") is not None else "—",
-        f"Gross {kpis['gross_exposure']:.1%}" if kpis and kpis.get("gross_exposure") is not None else None,
-        help=tr("多头市值减空头市值；括号内为总敞口", "Long market value minus short market value; gross exposure shown as delta"),
-    )
+    if _mtm_sum is not None:
+        st.metric(
+            tr("⚖️ 仓位占比", "⚖️ Invested Ratio"),
+            f"{_mtm_sum['invested_pct']:.1%}",
+            f"{_mtm_sum['currency_symbol']}{_mtm_sum['market_value']:,.0f}",
+            help=tr("持仓市值 / 组合总净值", "Market value / Operational NAV"),
+        )
+    else:
+        st.metric(
+            tr("⚖️ 净敞口", "⚖️ Net Exposure"),
+            f"{kpis['net_exposure']:+.1%}" if kpis and kpis.get("net_exposure") is not None else "—",
+            f"Gross {kpis['gross_exposure']:.1%}" if kpis and kpis.get("gross_exposure") is not None else None,
+            help=tr("多头市值减空头市值；括号内为总敞口", "Long market value minus short market value; gross exposure shown as delta"),
+        )
 with col4:
     st.metric(
         tr("🎯 超额收益 (Alpha)", "🎯 Excess Return (Alpha)"),
         f"{kpis['excess_return']:+.2%}" if kpis else "—",
-        f"vs SPY {kpis['benchmark_return']:+.2%}" if kpis else None,
-        help=tr("基金总收益减去基准总收益", "Fund total return minus benchmark total return"),
+        f"vs {benchmark_ticker} {kpis['benchmark_return']:+.2%}" if kpis else None,
+        help=tr("量化回放总收益减去基准收益", "Quant replay total return minus benchmark total return"),
     )
 with col5:
     st.metric(
@@ -917,9 +1072,60 @@ with tab_barometer:
 
 # ── TAB 3: 投资组合持仓与价值链结构 ───────────────────────────────────────────
 with tab_book:
-    st.subheader(tr("📚 基金活跃持仓与 5 层价值链分布 (Current Book)", "📚 Active Portfolio Book & 5-Layer Value Chain Distribution"))
+    if _mtm_by_id:
+        st.subheader(
+            tr(
+                "💼 双轨实盘模拟组合账本 (Live MTM Ledgers · 建仓日 2026-12-21)",
+                "💼 Dual-Track Operational Portfolio Ledgers (Live MTM · Since 2026-12-21)",
+            )
+        )
+        _sum_cols = st.columns(len(_mtm_by_id))
+        for _scol, (_pid, _mdata) in zip(_sum_cols, _mtm_by_id.items(), strict=False):
+            _ms = _mdata["summary"]
+            _scol.metric(
+                _ms["name"],
+                f"{_ms['currency_symbol']}{_ms['nav']:,.2f}",
+                f"{_ms['unrealized_pnl']:+,.2f} ({_ms['total_return_pct']:+.2%})",
+                help=tr(
+                    f"初始 {_ms['currency_symbol']}{_ms['initial_capital']:,.0f} · 现金 {_ms['currency_symbol']}{_ms['cash_reserve']:,.2f} · 最新估值日 {_ms['as_of_date']}",
+                    f"Initial {_ms['currency_symbol']}{_ms['initial_capital']:,.0f} · Cash {_ms['currency_symbol']}{_ms['cash_reserve']:,.2f} · As of {_ms['as_of_date']}",
+                ),
+            )
+        if active_mtm is not None:
+            _pos = active_mtm["positions"].copy()
+            if not _pos.empty:
+                _ms = active_mtm["summary"]
+                st.markdown(
+                    tr(
+                        f"##### 📑 当前选中组合明细 · **{_ms['name']}**（建仓日 {_ms['inception_date']}）",
+                        f"##### 📑 Selected Operational Ledger · **{_ms['name']}** (Inception {_ms['inception_date']})",
+                    )
+                )
+                _disp = pd.DataFrame({
+                    tr("代码", "Ticker"): _pos["ticker"],
+                    tr("公司", "Company"): _pos["name"],
+                    tr("层级", "Layer"): _pos["layer"],
+                    tr("币种", "Ccy"): _pos["currency"],
+                    tr("持股数", "Shares"): _pos["shares"].map(lambda v: f"{v:,.0f}"),
+                    tr("建仓均价", "Cost Basis"): _pos["cost_basis"].map(lambda v: f"{v:,.2f}"),
+                    tr("最新价", "Live Price"): _pos["live_price"].map(lambda v: f"{v:,.2f}"),
+                    tr(f"市值 ({_ms['currency']})", f"Value ({_ms['currency']})"): _pos["market_value_base"].map(lambda v: f"{v:,.2f}"),
+                    tr(f"浮盈 ({_ms['currency']})", f"P&L ({_ms['currency']})"): _pos["pnl_base"].map(lambda v: f"{v:+,.2f}"),
+                    tr("收益率", "Return"): _pos["return_pct"].map(lambda v: f"{v:+.2%}"),
+                    tr("权重", "Weight"): _pos["weight_pct"].map(lambda v: f"{v:.1%}"),
+                    "ARF": _pos["arf"].map(lambda v: f"{v:.1f}" if pd.notna(v) else "—"),
+                    "D": _pos["decile"].map(lambda v: f"D{int(v)}" if pd.notna(v) else "—"),
+                    tr("风控", "Flags"): [
+                        ("★" if f else "") + ("⚠" if s else "")
+                        for f, s in zip(_pos["froth_flag"], _pos["solvency_stress_flag"], strict=True)
+                    ],
+                })
+                st.dataframe(_disp, use_container_width=True, hide_index=True)
+        st.divider()
+
+    st.subheader(tr("📚 量化回放模拟持仓与 5 层价值链分布 (arf.fund Simulation Book)", "📚 Quant Simulation Book & 5-Layer Value Chain Distribution (arf.fund)"))
     if cockpit is None or cockpit.positions.empty:
-        st.info(tr("没有可展示的持仓：回放尚未完成。", "No positions to show: the replay has not completed."))
+        st.info(tr("没有可展示的回放持仓：回放尚未完成或当前日期区间日线尚未同步。", "No replay positions to show yet: replay pending or recent bars not synced."))
     else:
         st.markdown(tr(f"##### 📑 最后交易日持仓 · {cockpit.last_session}", f"##### 📑 Positions as of Last Session · {cockpit.last_session}"))
         shown = cockpit.positions.copy()

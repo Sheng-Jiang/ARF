@@ -1,0 +1,21 @@
+# ARF US Operational Mandate ($10,000 Long-Only Compounders)
+# Uses the native `arf.fund` engine with 50/50 ARF + ARF Forecast signals.
+schema_version: 2
+name: arf-us-10k
+strategies:
+  - name: arf-us-compounders
+    display_name: US AI Compounders
+    blend: {mode: long_only}
+    weight: 1.0
+    models:
+      - name: arf
+        weight: 0.5
+      - name: arf_forecast
+        weight: 0.5
+risk:
+  max_position_pct: 0.20
+  max_gross_exposure: 1.0
+capital: 10000
+rebalance: weekly
+benchmark: SPY
+

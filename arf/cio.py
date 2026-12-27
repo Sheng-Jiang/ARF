@@ -47,9 +47,107 @@ LAYER_LABELS_EN = {
 }
 
 
+_DEFAULT_FX_PER_USD: dict[str, float] = {
+    "USD": 1.0,
+    "CNY": 6.7034,
+    "HKD": 7.8352,
+    "EUR": 0.92,
+    "CHF": 0.88,
+    "GBP": 0.79,
+}
+
+_CURRENCY_SYMBOLS: dict[str, str] = {
+    "USD": "$",
+    "CNY": "¥",
+    "HKD": "HK$",
+    "EUR": "€",
+    "CHF": "CHF ",
+    "GBP": "£",
+}
+
+
 def default_mandate_path() -> Path:
-    """The ARF mandate shipped with this repository/image."""
+    """The ARF US L/S benchmark mandate shipped with this repository/image."""
     return Path(__file__).resolve().parents[1] / "config" / "arf-mandate.yaml"
+
+
+def cn_hk_mandate_path() -> Path:
+    """The China A+HK ¥100K long-only operational mandate."""
+    return Path(__file__).resolve().parents[1] / "config" / "mandate_cn_hk.yaml"
+
+
+def us_mandate_path() -> Path:
+    """The US $10K long-only operational mandate."""
+    return Path(__file__).resolve().parents[1] / "config" / "mandate_us.yaml"
+
+
+def _ticker_trading_currency(ticker: str) -> str:
+    t = ticker.strip().upper()
+    if t.endswith((".SZ", ".SH")):
+        return "CNY"
+    if t.endswith(".HK"):
+        return "HKD"
+    return "USD"
+
+
+def normalize_prices_to_currency(
+    prices: dict[str, pd.DataFrame],
+    *,
+    target_currency: str = "USD",
+    fx_rates: dict[str, float] | None = None,
+    align_dates: list[date] | None = None,
+) -> dict[str, pd.DataFrame]:
+    """Scale OHLC price frames into *target_currency* and optionally align holiday gaps.
+
+    When *align_dates* is provided (e.g. benchmark trading sessions), each frame is
+    forward-filled strictly from prior closes (``<= session``, zero look-ahead) so
+    cross-exchange holidays (e.g. HK closed on Dec 25 while SSE is open) do not
+    break ``arf.fund`` exact-session marking.
+    """
+    rates = dict(_DEFAULT_FX_PER_USD)
+    if fx_rates:
+        for ccy, rate in fx_rates.items():
+            if rate and rate > 0:
+                rates[str(ccy).strip().upper()] = float(rate)
+
+    target = target_currency.strip().upper()
+    target_rate = rates.get(target, 1.0)
+    align_sorted = sorted({pd.Timestamp(d).date() for d in align_dates}) if align_dates else None
+
+    out: dict[str, pd.DataFrame] = {}
+    for ticker, frame in prices.items():
+        if frame is None or frame.empty:
+            continue
+        df = frame.copy()
+        df["date"] = pd.to_datetime(df["date"]).dt.date
+        df = df.drop_duplicates(subset=["date"], keep="last").sort_values("date")
+
+        src_ccy = _ticker_trading_currency(ticker)
+        src_rate = rates.get(src_ccy, 1.0)
+        factor = (target_rate / src_rate) if (src_ccy != target and src_rate > 0) else 1.0
+        if factor != 1.0:
+            for col in ("open", "high", "low", "close"):
+                if col in df.columns:
+                    df[col] = pd.to_numeric(df[col], errors="coerce") * factor
+
+        if align_sorted:
+            first_dt = df["date"].min()
+            valid_dates = [d for d in align_sorted if d >= first_dt]
+            if valid_dates:
+                df = df.set_index("date").reindex(sorted(set(df["date"]).union(valid_dates)))
+                # Strictly forward-fill from prior trading days only (zero look-ahead)
+                if "close" in df.columns:
+                    df["close"] = df["close"].ffill()
+                for col in ("open", "high", "low"):
+                    if col in df.columns:
+                        df[col] = df[col].ffill().fillna(df["close"])
+                if "volume" in df.columns:
+                    df["volume"] = df["volume"].fillna(0)
+                df["ticker"] = ticker
+                df = df.loc[df.index.isin(valid_dates)].reset_index().rename(columns={"index": "date"})
+
+        out[ticker] = df.reset_index(drop=True)
+    return out
 
 
 class PreloadedDataClient:
@@ -174,9 +272,12 @@ def build_cockpit(
     snapshot_df: pd.DataFrame,
     spec_path: str | Path,
     lang: str = "zh",
+    currency: str = "USD",
 ) -> CockpitState:
     """Turn a completed replay into the cockpit's tables and KPI values."""
     is_en = lang == "en"
+    base_ccy = currency.strip().upper()
+    ccy_sym = _CURRENCY_SYMBOLS.get(base_ccy, f"{base_ccy} ")
     layer_labels = LAYER_LABELS_EN if is_en else LAYER_LABELS
     col_ticker = "Ticker" if is_en else "代码"
     col_company = "Company" if is_en else "公司"
@@ -184,14 +285,14 @@ def build_cockpit(
     col_layer = "Layer" if is_en else "层级"
     col_shares = "Shares" if is_en else "持股数"
     col_close = "Close" if is_en else "收盘价"
-    col_mkt_val = "Market Value ($)" if is_en else "持仓市值 ($)"
+    col_mkt_val = f"Market Value ({ccy_sym.strip()})" if is_en else f"持仓市值 ({ccy_sym.strip()})"
     col_weight = "Portfolio Weight" if is_en else "组合权重"
     col_cap = "Single-Name Cap (20%)" if is_en else "单票上限 (20%)"
 
     col_action = "Side" if is_en else "操作"
     col_qty = "Quantity" if is_en else "数量"
     col_fill_px = "Est. Fill Price" if is_en else "预估成交价"
-    col_notional = "Notional ($)" if is_en else "金额 ($)"
+    col_notional = f"Notional ({ccy_sym.strip()})" if is_en else f"金额 ({ccy_sym.strip()})"
     col_target_w = "Target Weight" if is_en else "目标权重"
 
     spec = load_spec(Path(spec_path))
@@ -291,7 +392,9 @@ def build_cockpit(
         for t, shares in last.positions.items()
     )
     metrics = result.metrics
-    kpis: dict[str, float | int | None] = {
+    kpis: dict[str, Any] = {
+        "currency": base_ccy,
+        "currency_symbol": ccy_sym,
         "nav": float(last.nav),
         "total_return": float(metrics.total_return_pct),
         "cash": float(last.cash),

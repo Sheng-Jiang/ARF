@@ -1,0 +1,21 @@
+# ARF China A+HK Operational Mandate (¥100,000 Long-Only Compounders)
+# Uses the native `arf.fund` engine with 50/50 ARF + ARF Forecast signals.
+schema_version: 2
+name: arf-cn-hk-100k
+strategies:
+  - name: arf-china-compounders
+    display_name: China A+HK AI Compounders
+    blend: {mode: long_only}
+    weight: 1.0
+    models:
+      - name: arf
+        weight: 0.5
+      - name: arf_forecast
+        weight: 0.5
+risk:
+  max_position_pct: 0.20
+  max_gross_exposure: 1.0
+capital: 100000
+rebalance: weekly
+benchmark: 510300.SH
+
