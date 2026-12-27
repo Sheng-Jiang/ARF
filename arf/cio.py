@@ -11,8 +11,11 @@ from a notebook. Data loading lives in `webapp.data` for the webapp and in
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +40,8 @@ from arf.fund import (
     load_spec,
     score,
 )
+
+logger = logging.getLogger(__name__)
 
 LAYER_LABELS = {
     "L1": "L1 能源与算力中心",
@@ -251,6 +256,50 @@ class CockpitState:
     notes: list[str] = field(default_factory=list)
 
 
+def filter_complete_replay_universe(
+    universe: Sequence[str],
+    prices: dict[str, pd.DataFrame],
+    required_dates: Sequence[date],
+) -> tuple[list[str], list[str]]:
+    """Keep only tickers that have a finite positive close on every date in *required_dates*.
+
+    Returns ``(kept_tickers, dropped_tickers)`` preserving input order and deduplicating
+    tickers in uppercase. When *required_dates* is empty, all unique tickers are kept.
+    """
+    unique_universe = list(
+        dict.fromkeys(str(t).strip().upper() for t in universe if str(t).strip())
+    )
+    req_set = {pd.Timestamp(d).date() for d in required_dates}
+    if not req_set:
+        return unique_universe, []
+
+    frames_by_ticker = {
+        str(k).strip().upper(): df for k, df in prices.items() if df is not None and not df.empty
+    }
+    kept: list[str] = []
+    dropped: list[str] = []
+    for ticker in unique_universe:
+        frame = frames_by_ticker.get(ticker)
+        if frame is None or "date" not in frame.columns or "close" not in frame.columns:
+            dropped.append(ticker)
+            continue
+        valid_dates: set[date] = set()
+        for raw_d, raw_c in zip(frame["date"], frame["close"], strict=False):
+            if pd.isna(raw_d) or pd.isna(raw_c):
+                continue
+            try:
+                close_val = float(raw_c)
+            except (TypeError, ValueError):
+                continue
+            if isfinite(close_val) and close_val > 0:
+                valid_dates.add(pd.Timestamp(raw_d).date())
+        if req_set.issubset(valid_dates):
+            kept.append(ticker)
+        else:
+            dropped.append(ticker)
+    return kept, dropped
+
+
 def run_replay(
     *,
     snapshots_df: pd.DataFrame,
@@ -277,9 +326,36 @@ def run_replay(
             staff.append(cls(**params))
         models[strategy.name] = staff
 
+    active_universe = list(universe)
+    prices_upper = {str(k).strip().upper(): v for k, v in prices.items()}
+    bench_df = prices_upper.get(spec.benchmark.strip().upper())
+    if bench_df is not None and not bench_df.empty and "date" in bench_df.columns:
+        start_d = date.fromisoformat(start)
+        end_d = date.fromisoformat(end)
+        req_dates = sorted(
+            {
+                pd.Timestamp(d).date()
+                for d in bench_df["date"].dropna()
+                if start_d <= pd.Timestamp(d).date() <= end_d
+            }
+        )
+        if req_dates:
+            active_universe, dropped = filter_complete_replay_universe(
+                universe, prices, req_dates
+            )
+            if dropped:
+                logger.warning(
+                    "run_replay(%s): excluded %d ticker(s) with incomplete bar coverage over %s..%s: %s",
+                    spec.name,
+                    len(dropped),
+                    start,
+                    end,
+                    ", ".join(dropped),
+                )
+
     fund = Fund(spec, models=models)
     client = PreloadedDataClient(prices)
-    return backtest_fund(fund, start, end, client, list(universe))
+    return backtest_fund(fund, start, end, client, active_universe)
 
 
 def replay_window(as_of: date, days: int = 120) -> tuple[str, str]:

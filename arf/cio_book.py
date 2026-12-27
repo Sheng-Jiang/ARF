@@ -236,9 +236,9 @@ def _fx_multiplier(
     return to_rate / from_rate
 
 
-def extract_snapshot_fx_rates(snapshot_df: pd.DataFrame) -> dict[str, float]:
-    """Return USD->local FX rates overlaid from *snapshot_df* onto shared defaults."""
-    rates = dict(_FALLBACK_FX_PER_USD)
+def _extract_observed_fx_rates(snapshot_df: pd.DataFrame) -> dict[str, float]:
+    """Return only valid positive USD->local FX rates actually present in *snapshot_df*."""
+    rates: dict[str, float] = {}
     if not snapshot_df.empty and {"currency", "fx_rate_usd"}.issubset(snapshot_df.columns):
         for _, r in snapshot_df.iterrows():
             ccy = r.get("currency")
@@ -251,6 +251,11 @@ def extract_snapshot_fx_rates(snapshot_df: pd.DataFrame) -> dict[str, float]:
                 except (TypeError, ValueError):
                     pass
     return rates
+
+
+def extract_snapshot_fx_rates(snapshot_df: pd.DataFrame) -> dict[str, float]:
+    """Return USD->local FX rates overlaid from *snapshot_df* onto shared defaults."""
+    return {**_FALLBACK_FX_PER_USD, **_extract_observed_fx_rates(snapshot_df)}
 
 
 def evaluate_portfolio_mtm(
@@ -267,7 +272,8 @@ def evaluate_portfolio_mtm(
     are held flat at inception cost (``pre_inception=True``, zero P&L) so historical
     snapshots never pair Dec-21 cost bases with earlier market prices.
     """
-    rates = extract_snapshot_fx_rates(snapshot_df)
+    observed_rates: dict[str, float] = {"USD": 1.0}
+    observed_rates.update(_extract_observed_fx_rates(snapshot_df))
     snap_by_ticker: dict[str, dict[str, Any]] = {}
     snap_as_of: date | None = None
     if not snapshot_df.empty:
@@ -284,7 +290,8 @@ def evaluate_portfolio_mtm(
     if fx_rates:
         for k, v in fx_rates.items():
             if v and v > 0:
-                rates[str(k).strip().upper()] = float(v)
+                observed_rates[str(k).strip().upper()] = float(v)
+    rates = {**_FALLBACK_FX_PER_USD, **observed_rates}
 
     resolved_as_of = as_of if as_of is not None else snap_as_of
     pre_inception = (
@@ -304,7 +311,15 @@ def evaluate_portfolio_mtm(
         shares = float(h.shares or 0.0)
         cost_basis = float(h.cost_basis or 0.0)
         entry_fx = float(h.cost_fx_rate) if h.cost_fx_rate else _fx_multiplier(holding_ccy, base_ccy, rates)
-        live_fx = entry_fx if pre_inception else _fx_multiplier(holding_ccy, base_ccy, rates)
+        has_observed_fx = (
+            holding_ccy == base_ccy
+            or (holding_ccy in observed_rates and base_ccy in observed_rates)
+        )
+        live_fx = (
+            entry_fx
+            if (pre_inception or not has_observed_fx)
+            else _fx_multiplier(holding_ccy, base_ccy, rates)
+        )
 
         live_price: float | None = None
         live_date: date | None = None if pre_inception else resolved_as_of

@@ -94,6 +94,7 @@ try:
         cn_hk_mandate_path,
         default_mandate_path,
         fetch_benchmark,
+        filter_complete_replay_universe,
         normalize_prices_to_currency,
         replay_window,
         run_replay,
@@ -197,6 +198,20 @@ except Exception as exc:  # noqa: BLE001
     st.error(tr(f"无法加载基金委托 ({mandate_path}): {exc}", f"Unable to load fund mandate ({mandate_path}): {exc}"))
     st.stop()
 
+if (
+    active_portfolio is not None
+    and active_portfolio.benchmark.strip().upper() != spec.benchmark.strip().upper()
+):
+    st.warning(
+        tr(
+            f"组合基准 `{active_portfolio.benchmark}` 与委托文件基准 `{spec.benchmark}` 不一致；"
+            f"回放将统一使用委托基准 `{spec.benchmark}`。",
+            f"Portfolio benchmark `{active_portfolio.benchmark}` differs from mandate benchmark "
+            f"`{spec.benchmark}`; replay uses `{spec.benchmark}` as the single source of truth.",
+        )
+    )
+benchmark_ticker = spec.benchmark
+
 
 # ---------------------------------------------------------------------------
 # Replay (cached; the inputs are the frames the page already loaded)
@@ -278,10 +293,12 @@ else:
 if active_portfolio is not None:
     _warmup_start = active_portfolio.inception_date - timedelta(days=3)
     _rolling_floor = as_of - timedelta(days=365)
+    _window_capped_365 = _rolling_floor > _warmup_start
     load_start_dt = max(_warmup_start, _rolling_floor)
     start_iso = load_start_dt.isoformat()
     _is_pre_inception = as_of < active_portfolio.inception_date
 else:
+    _window_capped_365 = False
     start_iso = replay_window(as_of, days=120)[0]
     load_start_dt = date.fromisoformat(start_iso)
     _is_pre_inception = False
@@ -321,12 +338,13 @@ for _p in _portfolios_list:
         _p,
         snapshot_df,
         latest_prices=_latest_price_map,
-        fx_rates=snap_fx_rates,
         as_of=as_of,
     )
 active_mtm = _mtm_by_id.get(active_mode)
 
 prices: dict[str, pd.DataFrame] = {}
+replay_universe: tuple[str, ...] = universe
+dropped_replay: list[str] = []
 # The ARF price table can lag the snapshot date (a Sunday snapshot, or a run
 # whose fetch failed). End the replay on the last date every name has a bar.
 coverage_ends = [
@@ -370,6 +388,14 @@ else:
             )
         )
     else:
+        if _window_capped_365 and active_portfolio is not None:
+            st.caption(
+                tr(
+                    f"回放窗口受滚动 365 天上限约束，起点为 **{start_iso}**（组合建仓日 {active_portfolio.inception_date}）。",
+                    f"Rolling 365D replay cap active: replay starts at **{start_iso}** "
+                    f"(portfolio inception {active_portfolio.inception_date}).",
+                )
+            )
         if end_iso < as_of.isoformat():
             st.caption(
                 tr(
@@ -389,19 +415,33 @@ else:
                 align_dates=align_dates,
             )
             prices[benchmark_ticker] = benchmark
+            _req_dates = [
+                d for d in align_dates if date.fromisoformat(start_iso) <= d <= date.fromisoformat(end_iso)
+            ]
+            _kept_replay, dropped_replay = filter_complete_replay_universe(
+                universe, prices, _req_dates
+            )
+            replay_universe = tuple(_kept_replay)
+            if dropped_replay:
+                st.caption(
+                    tr(
+                        f"已从回放池跳过 {len(dropped_replay)} 只日线不完整/停牌超 3 日标的：{', '.join(dropped_replay)}",
+                        f"Skipped {len(dropped_replay)} incomplete/suspended (>3D gap) ticker(s) from replay: {', '.join(dropped_replay)}",
+                    )
+                )
         except Exception as exc:  # noqa: BLE001 — a missing benchmark blocks the replay
             st.error(tr(f"无法获取 {benchmark_ticker} 基准数据，回放暂停：{exc}", f"Unable to fetch {benchmark_ticker} benchmark data; replay paused: {exc}"))
 
 replay = None
 cockpit = None
-if benchmark_ticker in prices and universe and end_iso >= start_iso:
+if benchmark_ticker in prices and replay_universe and end_iso >= start_iso:
     try:
         with st.spinner(tr(f"正在回放 {spec.name} 委托…", f"Replaying the {spec.name} mandate…")):
             replay = _cached_replay(
                 data.load_snapshot_history(),
                 tuple(sorted(prices.items())),
                 str(mandate_path),
-                universe,
+                replay_universe,
                 start_iso,
                 end_iso,
                 forecasts_df=data.load_forecast_history(as_of),
@@ -1128,8 +1168,8 @@ with tab_book:
     if _mtm_by_id:
         st.subheader(
             tr(
-                "💼 双轨实盘模拟组合账本 (Live MTM Ledgers · 建仓日 2026-12-21)",
-                "💼 Dual-Track Operational Portfolio Ledgers (Live MTM · Since 2026-12-21)",
+                "💼 双轨实盘模拟组合账本 (Live MTM Ledgers)",
+                "💼 Operational Portfolio Ledgers (Live MTM)",
             )
         )
         _sum_cols = st.columns(len(_mtm_by_id))
@@ -1424,12 +1464,22 @@ with tab_control:
         st.markdown(tr("#### 📈 3. 重新回放", "#### 📈 3. Re-run Replay"))
         _leg_label_zh = "中国 A+H" if active_leg == "China" else "美股"
         _leg_label_en = "China A+HK" if active_leg == "China" else "US"
-        st.caption(
-            tr(
-                f"窗口 {start_iso} → {end_iso}，{len(universe)} 只{_leg_label_zh} AI 标的。",
-                f"Window {start_iso} → {end_iso}, {len(universe)} {_leg_label_en} AI names.",
+        if _is_pre_inception:
+            st.caption(
+                tr(
+                    "所选快照早于组合建仓日，暂未运行回放。",
+                    "Selected snapshot precedes portfolio inception; replay inactive.",
+                )
             )
-        )
+        else:
+            _cap_suffix_zh = "（滚动 365 天）" if _window_capped_365 else ""
+            _cap_suffix_en = " (rolling 365D)" if _window_capped_365 else ""
+            st.caption(
+                tr(
+                    f"窗口 {start_iso} → {end_iso}{_cap_suffix_zh}，{len(replay_universe)} 只{_leg_label_zh} AI 标的。",
+                    f"Window {start_iso} → {end_iso}{_cap_suffix_en}, {len(replay_universe)} {_leg_label_en} AI names.",
+                )
+            )
         if st.button(tr("🚀 重新运行回放", "🚀 Re-run Replay"), use_container_width=True, disabled=halted):
             st.cache_data.clear()
             st.rerun()

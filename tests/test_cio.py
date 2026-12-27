@@ -364,3 +364,88 @@ class TestDualTrackNormalizationAndReplay:
         )
         assert us_res.capital == 10_000.0
         assert len(us_res.dates) == 3
+
+    def test_filter_complete_replay_universe_and_suspended_name_replay(self):
+        from arf.cio import (
+            cn_hk_mandate_path,
+            filter_complete_replay_universe,
+            normalize_prices_to_currency,
+            run_replay,
+        )
+
+        # 9 trading sessions; 000001.SZ halts after day 1 (gap > max_ffill_days=3),
+        # 0700.HK misses 1 holiday session (bridged by ffill), 300308.SZ trades all days.
+        align = [
+            date(2026, 12, 14),
+            date(2026, 12, 15),
+            date(2026, 12, 16),
+            date(2026, 12, 17),
+            date(2026, 12, 18),
+            date(2026, 12, 21),
+            date(2026, 12, 22),
+            date(2026, 12, 23),
+            date(2026, 12, 24),
+        ]
+
+        def _df(tk, ds, closes):
+            return pd.DataFrame({
+                "ticker": [tk] * len(ds),
+                "date": ds,
+                "open": closes,
+                "high": closes,
+                "low": closes,
+                "close": closes,
+                "volume": [1000] * len(ds),
+            })
+
+        raw = {
+            "300308.SZ": _df("300308.SZ", align, [450.0 + i for i in range(len(align))]),
+            "0700.HK": _df(
+                "0700.HK",
+                [d for d in align if d != date(2026, 12, 24)],
+                [350.0 + i for i in range(len(align) - 1)],
+            ),
+            # Stops on Dec 18 -> 4 missing sessions (Dec 21–24); max_ffill_days=3 leaves Dec 24 missing,
+            # while Dec 18 is still within _mark_prices' 7-day lookback of Dec 24.
+            "000001.SZ": _df("000001.SZ", align[:5], [12.0] * 5),
+        }
+        norm = normalize_prices_to_currency(
+            raw,
+            target_currency="CNY",
+            fx_rates={"USD": 1.0, "CNY": 6.70, "HKD": 7.80},
+            align_dates=align,
+            max_ffill_days=3,
+        )
+        kept, dropped = filter_complete_replay_universe(
+            ["300308.SZ", "0700.HK", "000001.SZ", "MISSING.SZ"],
+            norm,
+            align,
+        )
+        assert kept == ["300308.SZ", "0700.HK"]
+        assert dropped == ["000001.SZ", "MISSING.SZ"]
+
+        norm["510300.SH"] = _df("510300.SH", align, [4.0] * len(align))
+        snap = pd.DataFrame([
+            {
+                "ticker": "300308.SZ", "as_of_date": date(2026, 12, 13), "leg": "China",
+                "cohort": "core", "layer": "L3", "name": "InnoLight", "e_score": 80.0,
+                "v_score": 40.0, "arf": 60.0, "decile": 4, "roe": 0.35, "ps_ratio": 6.0,
+                "froth_flag": False, "implied_growth": 0.08, "implied_growth_gap": -0.05,
+            },
+            {
+                "ticker": "000001.SZ", "as_of_date": date(2026, 12, 13), "leg": "China",
+                "cohort": "core", "layer": "L5", "name": "SuspendedCo", "e_score": 99.0,
+                "v_score": 10.0, "arf": 50.0, "decile": 5, "roe": 0.30, "ps_ratio": 3.0,
+                "froth_flag": False, "implied_growth": 0.05, "implied_growth_gap": -0.10,
+            },
+        ])
+        res = run_replay(
+            snapshots_df=snap,
+            prices=norm,
+            mandate_path=cn_hk_mandate_path(),
+            universe=["300308.SZ", "0700.HK", "000001.SZ"],
+            start=align[0].isoformat(),
+            end=align[-1].isoformat(),
+        )
+        assert res.universe == ["300308.SZ", "0700.HK"]
+        assert all("000001.SZ" not in rec.positions for rec in res.records)

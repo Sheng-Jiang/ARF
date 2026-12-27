@@ -44,13 +44,59 @@ def test_default_cio_book_validates_cleanly():
     assert cn.inception_date == date(2026, 12, 21)
     assert us.inception_date == date(2026, 12, 21)
 
-    # Exact inception reconciliation at cost basis using inception FX rates
-    cn_mtm = evaluate_portfolio_mtm(
-        cn, pd.DataFrame(), fx_rates={"USD": 1.0, "CNY": 6.7034, "HKD": 7.8352}
-    )
+    # Exact inception reconciliation at cost basis without injected FX rates:
+    # unobserved cross-currency FX falls back to entry_fx (no phantom FX P&L).
+    cn_mtm = evaluate_portfolio_mtm(cn, pd.DataFrame())
     us_mtm = evaluate_portfolio_mtm(us, pd.DataFrame())
     assert cn_mtm["summary"]["nav"] == pytest.approx(100_000.00, abs=0.05)
+    assert cn_mtm["summary"]["unrealized_pnl"] == pytest.approx(0.0, abs=0.05)
     assert us_mtm["summary"]["nav"] == pytest.approx(10_000.00, abs=0.01)
+    assert us_mtm["summary"]["unrealized_pnl"] == pytest.approx(0.0, abs=0.01)
+
+
+def test_evaluate_portfolio_mtm_us_only_snapshot_keeps_entry_fx():
+    from arf.cio_book import (
+        DEFAULT_CIO_BOOK_PATH,
+        evaluate_portfolio_mtm,
+        get_portfolio,
+        load_cio_book,
+    )
+
+    book = load_cio_book(DEFAULT_CIO_BOOK_PATH)
+    assert book is not None
+    cn = get_portfolio(book, "cn_hk_100k")
+    assert cn is not None
+
+    # A US-only snapshot has no observed CNY/HKD FX rates, so 0700.HK must stay at entry_fx.
+    us_only_snap = pd.DataFrame([
+        {
+            "ticker": "NVDA", "name": "NVIDIA", "layer": "L2", "currency": "USD",
+            "fx_rate_usd": 1.0, "price": 150.0, "arf": 50.0, "decile": 5,
+            "froth_flag": False, "solvency_stress_flag": False, "as_of_date": date(2026, 12, 24),
+        }
+    ])
+    mtm_no_fx = evaluate_portfolio_mtm(cn, us_only_snap)
+    assert mtm_no_fx["summary"]["nav"] == pytest.approx(100_000.00, abs=0.05)
+    assert mtm_no_fx["summary"]["unrealized_pnl"] == pytest.approx(0.0, abs=0.05)
+
+    # Once CNY and HKD FX rates are actually observed, live FX moves are reflected.
+    fx_snap = pd.DataFrame([
+        {
+            "ticker": "300308.SZ", "name": "InnoLight", "layer": "L3", "currency": "CNY",
+            "fx_rate_usd": 6.70, "price": 445.58, "arf": 60.0, "decile": 4,
+            "froth_flag": False, "solvency_stress_flag": False, "as_of_date": date(2026, 12, 24),
+        },
+        {
+            "ticker": "0700.HK", "name": "Tencent", "layer": "L5", "currency": "HKD",
+            "fx_rate_usd": 7.50, "price": 349.40, "arf": 45.0, "decile": 6,
+            "froth_flag": False, "solvency_stress_flag": False, "as_of_date": date(2026, 12, 24),
+        },
+    ])
+    mtm_with_fx = evaluate_portfolio_mtm(cn, fx_snap)
+    hk_row = mtm_with_fx["positions"].set_index("ticker").loc["0700.HK"]
+    expected_mv = 50 * 349.40 * (6.70 / 7.50)
+    assert hk_row["market_value_base"] == pytest.approx(expected_mv, abs=0.05)
+    assert hk_row["pnl_base"] > 0
 
 
 def test_evaluate_portfolio_mtm_hkd_to_cny_and_pnl():
