@@ -20,18 +20,68 @@ from arf.db import init_db, upsert_forecasts, upsert_snapshot
 
 
 def test_default_cio_book_validates_cleanly():
+    from arf.cio_book import evaluate_portfolio_mtm, get_portfolio
+
     book = load_cio_book(DEFAULT_CIO_BOOK_PATH)
     assert book is not None
-    assert len(book.holdings) >= 5
+    assert len(book.portfolios) == 2
     assert len(book.watchlist) >= 5
+
     held = book_held_tickers(book)
     watch = book_watch_tickers(book)
-    assert "NVDA" in held
-    assert "0700.HK" in held
-    assert "300308.SZ" in held
-    assert "LLY" in held
+    assert len(held) == 13
+    for tk in ("300308.SZ", "300502.SZ", "688111.SH", "002463.SZ", "688008.SH", "0700.HK"):
+        assert tk in held
+    for tk in ("MU", "GOOGL", "NVDA", "AVGO", "TSM", "VRT", "ORCL"):
+        assert tk in held
+    assert "LLY" in watch
     assert "RXRX" in watch
     assert "CRWV" in watch
+
+    cn = get_portfolio(book, "cn_hk_100k")
+    us = get_portfolio(book, "us_10k")
+    assert cn is not None and us is not None
+    assert cn.inception_date == date(2026, 12, 21)
+    assert us.inception_date == date(2026, 12, 21)
+
+    # Exact inception reconciliation at cost basis (no live price override)
+    cn_mtm = evaluate_portfolio_mtm(cn, pd.DataFrame())
+    us_mtm = evaluate_portfolio_mtm(us, pd.DataFrame())
+    assert cn_mtm["summary"]["nav"] == pytest.approx(100_000.00, abs=0.05)
+    assert us_mtm["summary"]["nav"] == pytest.approx(10_000.00, abs=0.01)
+
+
+def test_evaluate_portfolio_mtm_hkd_to_cny_and_pnl():
+    from arf.cio_book import BookHolding, PortfolioBook, evaluate_portfolio_mtm
+
+    p = PortfolioBook(
+        id="t",
+        name="Test CN+HK",
+        leg="China",
+        currency="CNY",
+        inception_date=date(2026, 12, 21),
+        initial_capital=100_000.0,
+        cash_reserve=10_000.0,
+        benchmark="510300.SH",
+        holdings=[
+            BookHolding(
+                ticker="0700.HK", shares=100, cost_basis=350.0, currency="HKD", cost_fx_rate=0.85
+            ),
+        ],
+    )
+    snap = pd.DataFrame([
+        {
+            "ticker": "0700.HK", "name": "Tencent", "layer": "L5", "currency": "HKD",
+            "fx_rate_usd": 7.8, "price": 400.0, "arf": 45.0, "decile": 6,
+            "froth_flag": False, "solvency_stress_flag": False, "as_of_date": date(2026, 12, 24),
+        }
+    ])
+    mtm = evaluate_portfolio_mtm(p, snap, fx_rates={"USD": 1.0, "CNY": 6.70, "HKD": 7.80})
+    pos = mtm["positions"].iloc[0]
+    assert pos["cost_value_base"] == pytest.approx(100 * 350.0 * 0.85, abs=0.01)
+    assert pos["market_value_base"] == pytest.approx(100 * 400.0 * (6.70 / 7.80), abs=0.05)
+    assert pos["pnl_base"] == pytest.approx(pos["market_value_base"] - pos["cost_value_base"], abs=0.05)
+    assert mtm["summary"]["nav"] == pytest.approx(pos["market_value_base"] + 10_000.0, abs=0.05)
 
 
 def test_load_cio_book_missing_returns_none(tmp_path: Path):

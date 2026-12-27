@@ -1,15 +1,35 @@
-"""Strict loader for the CIO's actual holdings and watchlist (config/cio_book.yaml)."""
+"""Strict loader and MTM evaluator for dual operational CIO portfolios (config/cio_book.yaml)."""
 from __future__ import annotations
 
 from datetime import date
 from pathlib import Path
+from typing import Any, Literal
 
+import pandas as pd
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from arf.agent.schemas import KillCondition
 
 DEFAULT_CIO_BOOK_PATH = Path(__file__).resolve().parents[1] / "config" / "cio_book.yaml"
+
+CURRENCY_SYMBOLS: dict[str, str] = {
+    "USD": "$",
+    "CNY": "¥",
+    "HKD": "HK$",
+    "EUR": "€",
+    "CHF": "CHF ",
+    "GBP": "£",
+}
+
+_FALLBACK_FX_PER_USD: dict[str, float] = {
+    "USD": 1.0,
+    "CNY": 6.7034,
+    "HKD": 7.8352,
+    "EUR": 0.92,
+    "CHF": 0.88,
+    "GBP": 0.79,
+}
 
 
 class BookHolding(BaseModel):
@@ -23,6 +43,11 @@ class BookHolding(BaseModel):
     shares: float | None = Field(default=None, ge=0.0)
     cost_basis: float | None = Field(default=None, gt=0.0)
     currency: str | None = None
+    cost_fx_rate: float | None = Field(
+        default=None,
+        gt=0.0,
+        description="Inception multiplier converting holding trading currency -> portfolio base currency.",
+    )
     thesis: str = ""
     kill_conditions: list[KillCondition] = Field(default_factory=list)
 
@@ -30,6 +55,30 @@ class BookHolding(BaseModel):
     @classmethod
     def _normalize_ticker(cls, value: str) -> str:
         return value.strip().upper()
+
+
+class PortfolioBook(BaseModel):
+    """One operational portfolio ledger (e.g. China A+HK ¥100K, US $10K)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    leg: Literal["US", "China", "Global"]
+    currency: Literal["USD", "CNY", "HKD"]
+    inception_date: date
+    initial_capital: float = Field(gt=0.0)
+    cash_reserve: float = Field(default=0.0, ge=0.0)
+    benchmark: str = Field(min_length=1)
+    mandate_path: str | None = None
+    holdings: list[BookHolding] = Field(default_factory=list)
+
+    @field_validator("inception_date", mode="before")
+    @classmethod
+    def _parse_inception_date(cls, value: object) -> date:
+        if isinstance(value, date):
+            return value
+        return date.fromisoformat(str(value))
 
 
 class BookWatchItem(BaseModel):
@@ -54,6 +103,7 @@ class CIOBook(BaseModel):
 
     schema_version: int = 1
     updated_at: date | None = None
+    portfolios: list[PortfolioBook] = Field(default_factory=list)
     holdings: list[BookHolding] = Field(default_factory=list)
     watchlist: list[BookWatchItem] = Field(default_factory=list)
     default_shocks: dict[str, float] = Field(default_factory=dict)
@@ -83,11 +133,22 @@ def load_cio_book(path: Path | None = None) -> CIOBook | None:
     return CIOBook.model_validate(raw)
 
 
+def _iter_all_holdings(book: CIOBook) -> list[BookHolding]:
+    items = list(book.holdings)
+    for portfolio in book.portfolios:
+        items.extend(portfolio.holdings)
+    return items
+
+
 def book_held_tickers(book: CIOBook | None) -> list[str]:
-    """Deduplicated uppercased tickers held in the CIO book."""
+    """Deduplicated uppercased tickers held across top-level holdings and all portfolios."""
     if book is None:
         return []
-    return list(dict.fromkeys(h.ticker.strip().upper() for h in book.holdings if h.ticker.strip()))
+    return list(
+        dict.fromkeys(
+            h.ticker.strip().upper() for h in _iter_all_holdings(book) if h.ticker.strip()
+        )
+    )
 
 
 def book_watch_tickers(book: CIOBook | None) -> list[str]:
@@ -98,13 +159,183 @@ def book_watch_tickers(book: CIOBook | None) -> list[str]:
 
 
 def book_custom_kills(book: CIOBook | None) -> dict[str, list[KillCondition]]:
-    """Map of uppercased holding ticker -> custom KillCondition list."""
+    """Map of uppercased holding ticker -> custom KillCondition list across all books."""
     if book is None:
         return {}
     out: dict[str, list[KillCondition]] = {}
-    for holding in book.holdings:
+    for holding in _iter_all_holdings(book):
         if holding.kill_conditions:
             key = holding.ticker.strip().upper()
             out.setdefault(key, []).extend(holding.kill_conditions)
     return out
 
+
+def get_portfolio(book: CIOBook | None, portfolio_id: str) -> PortfolioBook | None:
+    """Look up a PortfolioBook by id."""
+    if book is None:
+        return None
+    for portfolio in book.portfolios:
+        if portfolio.id == portfolio_id:
+            return portfolio
+    return None
+
+
+def _infer_currency(ticker: str, declared: str | None = None) -> str:
+    if declared and declared.strip():
+        return declared.strip().upper()
+    t = ticker.strip().upper()
+    if t.endswith((".SZ", ".SH")):
+        return "CNY"
+    if t.endswith(".HK"):
+        return "HKD"
+    return "USD"
+
+
+def _fx_multiplier(
+    from_ccy: str,
+    to_ccy: str,
+    fx_rates: dict[str, float],
+) -> float:
+    if from_ccy == to_ccy:
+        return 1.0
+    from_rate = fx_rates.get(from_ccy) or _FALLBACK_FX_PER_USD.get(from_ccy, 1.0)
+    to_rate = fx_rates.get(to_ccy) or _FALLBACK_FX_PER_USD.get(to_ccy, 1.0)
+    if from_rate <= 0:
+        return 1.0
+    return to_rate / from_rate
+
+
+def evaluate_portfolio_mtm(
+    portfolio: PortfolioBook,
+    snapshot_df: pd.DataFrame,
+    latest_prices: dict[str, tuple[date, float]] | None = None,
+    fx_rates: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Compute mark-to-market ledger and NAV summary for one operational PortfolioBook."""
+    rates = dict(_FALLBACK_FX_PER_USD)
+    snap_by_ticker: dict[str, dict[str, Any]] = {}
+    snap_as_of: date | None = None
+    if not snapshot_df.empty:
+        for _, r in snapshot_df.iterrows():
+            rd = r.to_dict()
+            t = str(rd.get("ticker", "")).strip().upper()
+            if not t:
+                continue
+            snap_by_ticker[t] = rd
+            ccy = rd.get("currency")
+            fx = rd.get("fx_rate_usd")
+            if pd.notna(ccy) and pd.notna(fx):
+                try:
+                    fx_f = float(fx)
+                    if fx_f > 0:
+                        rates[str(ccy).strip().upper()] = fx_f
+                except (TypeError, ValueError):
+                    pass
+            if snap_as_of is None and pd.notna(rd.get("as_of_date")):
+                raw_d = rd["as_of_date"]
+                snap_as_of = raw_d.date() if isinstance(raw_d, pd.Timestamp) else raw_d
+
+    if fx_rates:
+        for k, v in fx_rates.items():
+            if v and v > 0:
+                rates[str(k).strip().upper()] = float(v)
+
+    base_ccy = portfolio.currency.upper()
+    rows: list[dict[str, Any]] = []
+    total_cost_base = 0.0
+    total_mv_base = 0.0
+    max_live_date: date | None = snap_as_of
+
+    for h in portfolio.holdings:
+        t = h.ticker.strip().upper()
+        s_row = snap_by_ticker.get(t, {})
+        holding_ccy = _infer_currency(t, h.currency or (s_row.get("currency") if pd.notna(s_row.get("currency")) else None))
+        shares = float(h.shares or 0.0)
+        cost_basis = float(h.cost_basis or 0.0)
+        entry_fx = float(h.cost_fx_rate) if h.cost_fx_rate else _fx_multiplier(holding_ccy, base_ccy, rates)
+        live_fx = _fx_multiplier(holding_ccy, base_ccy, rates)
+
+        live_price: float | None = None
+        live_date: date | None = snap_as_of
+        if latest_prices and t in latest_prices:
+            ld, lp = latest_prices[t]
+            if lp is not None and lp > 0:
+                live_price = float(lp)
+                live_date = ld
+        if live_price is None and pd.notna(s_row.get("price")):
+            p_val = float(s_row["price"])
+            if p_val > 0:
+                live_price = p_val
+        if live_price is None:
+            live_price = cost_basis
+
+        if live_date is not None and (max_live_date is None or live_date > max_live_date):
+            max_live_date = live_date
+
+        cost_val_base = shares * cost_basis * entry_fx
+        mv_base = shares * live_price * live_fx
+        pnl_base = mv_base - cost_val_base
+        ret_pct = (pnl_base / cost_val_base) if cost_val_base > 0 else 0.0
+
+        total_cost_base += cost_val_base
+        total_mv_base += mv_base
+
+        arf_val = float(s_row["arf"]) if pd.notna(s_row.get("arf")) else None
+        dec_val = int(s_row["decile"]) if pd.notna(s_row.get("decile")) else None
+        froth_val = bool(s_row["froth_flag"]) if pd.notna(s_row.get("froth_flag")) else False
+        sflag_val = (
+            bool(s_row["solvency_stress_flag"])
+            if pd.notna(s_row.get("solvency_stress_flag"))
+            else False
+        )
+        rows.append({
+            "ticker": t,
+            "name": str(s_row.get("name") or t),
+            "layer": str(s_row.get("layer") or "—"),
+            "currency": holding_ccy,
+            "shares": shares,
+            "cost_basis": round(cost_basis, 4),
+            "live_price": round(live_price, 4),
+            "live_date": live_date,
+            "cost_value_base": round(cost_val_base, 2),
+            "market_value_base": round(mv_base, 2),
+            "pnl_base": round(pnl_base, 2),
+            "return_pct": round(ret_pct, 6),
+            "weight_pct": 0.0,  # filled once NAV is known
+            "arf": arf_val,
+            "decile": dec_val,
+            "froth_flag": froth_val,
+            "solvency_stress_flag": sflag_val,
+            "thesis": h.thesis,
+        })
+
+    nav = total_mv_base + portfolio.cash_reserve
+    for row in rows:
+        row["weight_pct"] = round(row["market_value_base"] / nav, 6) if nav > 0 else 0.0
+
+    unrealized_pnl = nav - portfolio.initial_capital
+    total_return_pct = (
+        unrealized_pnl / portfolio.initial_capital if portfolio.initial_capital > 0 else 0.0
+    )
+
+    return {
+        "positions": pd.DataFrame(rows),
+        "summary": {
+            "portfolio_id": portfolio.id,
+            "name": portfolio.name,
+            "leg": portfolio.leg,
+            "currency": base_ccy,
+            "currency_symbol": CURRENCY_SYMBOLS.get(base_ccy, f"{base_ccy} "),
+            "inception_date": portfolio.inception_date,
+            "initial_capital": round(portfolio.initial_capital, 2),
+            "cash_reserve": round(portfolio.cash_reserve, 2),
+            "cost_invested": round(total_cost_base, 2),
+            "market_value": round(total_mv_base, 2),
+            "nav": round(nav, 2),
+            "unrealized_pnl": round(unrealized_pnl, 2),
+            "total_return_pct": round(total_return_pct, 6),
+            "invested_pct": round(total_mv_base / nav, 6) if nav > 0 else 0.0,
+            "cash_pct": round(portfolio.cash_reserve / nav, 6) if nav > 0 else 0.0,
+            "as_of_date": max_live_date,
+        },
+    }

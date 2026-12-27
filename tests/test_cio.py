@@ -236,4 +236,103 @@ class TestBuildCockpit:
         assert start == "2026-09-18"
 
     def test_mandate_ships_with_the_package(self):
+        from arf.cio import cn_hk_mandate_path, us_mandate_path
+
         assert default_mandate_path().exists()
+        assert cn_hk_mandate_path().exists()
+        assert us_mandate_path().exists()
+        cn_spec = load_spec(cn_hk_mandate_path())
+        us_spec = load_spec(us_mandate_path())
+        assert cn_spec.capital == 100_000
+        assert cn_spec.benchmark == "510300.SH"
+        assert us_spec.capital == 10_000
+        assert us_spec.benchmark == "SPY"
+
+
+class TestDualTrackNormalizationAndReplay:
+    def test_normalize_prices_to_cny_and_forward_fill_holidays(self):
+        from arf.cio import normalize_prices_to_currency
+
+        raw = {
+            "0700.HK": pd.DataFrame({
+                "ticker": ["0700.HK", "0700.HK"],
+                "date": [date(2026, 12, 23), date(2026, 12, 24)],
+                "open": [350.0, 355.0],
+                "high": [356.0, 360.0],
+                "low": [348.0, 352.0],
+                "close": [354.0, 358.0],
+                "volume": [1000, 1200],
+            }),
+            "300308.SZ": pd.DataFrame({
+                "ticker": ["300308.SZ", "300308.SZ", "300308.SZ"],
+                "date": [date(2026, 12, 23), date(2026, 12, 24), date(2026, 12, 25)],
+                "open": [370.0, 365.0, 360.0],
+                "high": [375.0, 368.0, 365.0],
+                "low": [368.0, 360.0, 358.0],
+                "close": [372.0, 364.0, 362.0],
+                "volume": [500, 600, 700],
+            }),
+        }
+        align = [date(2026, 12, 23), date(2026, 12, 24), date(2026, 12, 25)]
+        out = normalize_prices_to_currency(
+            raw,
+            target_currency="CNY",
+            fx_rates={"USD": 1.0, "CNY": 6.70, "HKD": 7.80},
+            align_dates=align,
+        )
+        hk = out["0700.HK"]
+        assert list(hk["date"]) == align
+        expected_dec24 = 358.0 * (6.70 / 7.80)
+        assert hk.loc[1, "close"] == pytest.approx(expected_dec24)
+        # Dec 25 holiday forward-filled strictly from Dec 24 close
+        assert hk.loc[2, "close"] == pytest.approx(expected_dec24)
+        assert hk.loc[2, "volume"] == 0
+        # CNY ticker unchanged
+        assert out["300308.SZ"].loc[2, "close"] == pytest.approx(362.0)
+
+    def test_dual_mandates_replay_end_to_end(self):
+        from arf.cio import cn_hk_mandate_path, run_replay, us_mandate_path
+
+        dates = [date(2026, 12, 18), date(2026, 12, 21), date(2026, 12, 22)]
+        snap = pd.DataFrame([
+            {
+                "ticker": "300308.SZ", "as_of_date": date(2026, 12, 20), "leg": "China",
+                "cohort": "core", "layer": "L3", "name": "InnoLight", "e_score": 80.0,
+                "v_score": 40.0, "arf": 60.0, "decile": 4, "roe": 0.35, "ps_ratio": 6.0,
+                "froth_flag": False, "implied_growth": 0.08, "implied_growth_gap": -0.05,
+            },
+            {
+                "ticker": "NVDA", "as_of_date": date(2026, 12, 20), "leg": "US",
+                "cohort": "core", "layer": "L2", "name": "NVIDIA", "e_score": 95.0,
+                "v_score": 25.0, "arf": 55.0, "decile": 5, "roe": 1.1, "ps_ratio": 9.0,
+                "froth_flag": False, "implied_growth": 0.07, "implied_growth_gap": -0.04,
+            },
+        ])
+        def _bar_df(tk, closes):
+            return pd.DataFrame({
+                "ticker": [tk] * len(dates), "date": dates,
+                "open": closes, "high": closes, "low": closes, "close": closes,
+                "volume": [1000] * len(dates),
+            })
+
+        cn_res = run_replay(
+            snapshots_df=snap,
+            prices={"300308.SZ": _bar_df("300308.SZ", [450.0, 445.0, 430.0]), "510300.SH": _bar_df("510300.SH", [4.0, 4.01, 4.02])},
+            mandate_path=cn_hk_mandate_path(),
+            universe=["300308.SZ"],
+            start="2026-12-18",
+            end="2026-12-22",
+        )
+        assert cn_res.capital == 100_000.0
+        assert len(cn_res.dates) == 3
+
+        us_res = run_replay(
+            snapshots_df=snap,
+            prices={"NVDA": _bar_df("NVDA", [141.0, 141.4, 142.0]), "SPY": _bar_df("SPY", [735.0, 738.0, 740.0])},
+            mandate_path=us_mandate_path(),
+            universe=["NVDA"],
+            start="2026-12-18",
+            end="2026-12-22",
+        )
+        assert us_res.capital == 10_000.0
+        assert len(us_res.dates) == 3
