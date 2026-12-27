@@ -600,6 +600,22 @@ class TestComputeArfCohort:
         assert new["decile"].isna().all()     # newcomers have no D1–D10
         assert not new["froth_flag"].any()    # no decile → never froth-flagged
 
+    def test_hotspot_ranks_within_own_cohort_without_decile(self):
+        df = self._cohort_df()
+        extra = df[df["cohort"] == "newcomer"].copy()
+        extra["ticker"] = ["HOT1", "HOT2"]
+        extra["cohort"] = "hotspot"
+        combined = pd.concat([df, extra], ignore_index=True)
+
+        result = compute_arf(combined, wacc_us=0.10, wacc_china=0.12)
+        hot = result[result["cohort"] == "hotspot"]
+        core = result[result["cohort"] == "core"]
+        assert hot["arf"].max() == 100.0
+        assert hot["decile"].isna().all()
+        assert not hot["froth_flag"].any()
+        assert core["arf"].max() == 100.0
+        assert core["decile"].notna().all()
+
     def test_without_cohort_ranks_by_leg(self):
         # Legacy behaviour: no cohort column → whole leg ranked together.
         df = _make_arf_df(5)

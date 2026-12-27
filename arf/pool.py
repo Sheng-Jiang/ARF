@@ -33,7 +33,9 @@ import yaml
 
 log = logging.getLogger(__name__)
 
-POOL_ROTATION_MAX = 3  # max swaps per leg per quarter
+POOL_ROTATION_MAX = 3  # max core swaps per leg per rotation cycle
+MAX_NEWCOMERS_PER_LEG = 15  # expandable cap for mega-IPOs & recent listings
+MAX_HOTSPOTS_PER_LEG = 10  # dynamic 3-market hotspot lane cap per leg
 
 # Daily-average-turnover thresholds (local currency) below which a name is
 # considered illiquid. US in USD, China in CNY (HK names are liquid in HKD;
@@ -249,29 +251,58 @@ def build_rotation_plan(
     inactive: pd.DataFrame,
     entrants: pd.DataFrame,
     max_per_leg: int = POOL_ROTATION_MAX,
+    *,
+    allow_newcomer_expansion: bool = False,
 ) -> dict:
-    """Pair the worst inactive names with the best entrants, per leg and
-    cohort (core→core, newcomer→newcomer) so the 45+5 structure is preserved.
+    """Pair the worst inactive names with the best entrants, per leg and cohort.
 
-    Returns {"leg": {"out": [ticker...], "in": [ticker...]}}; both lists are
-    the same length (1:1 swap). A leg with no candidates yields empty lists.
+    By default (``allow_newcomer_expansion=False``) swaps are strictly 1:1 per
+    cohort (core→core, newcomer→newcomer) so existing callers preserve exact
+    roster size. When ``allow_newcomer_expansion=True`` (monthly rotation),
+    ``core`` still swaps 1:1 while ``newcomer`` can expand directly up to
+    ``MAX_NEWCOMERS_PER_LEG`` when spare capacity exists.
+
+    Returns ``{"leg": {"out": [ticker...], "in": [ticker...]}}``.
     """
     plan: dict = {}
     for leg in ("US", "China"):
-        leg_out = inactive[inactive["leg"] == leg].sort_values(
-            "inactivity_score", ascending=False
+        leg_out = (
+            inactive[inactive["leg"] == leg].sort_values("inactivity_score", ascending=False)
+            if not inactive.empty
+            else pd.DataFrame()
         )
-        leg_in = entrants[entrants["leg"] == leg].sort_values(
-            "entrant_score", ascending=False
+        leg_in = (
+            entrants[entrants["leg"] == leg].sort_values("entrant_score", ascending=False)
+            if not entrants.empty
+            else pd.DataFrame()
         )
         outs: list[str] = []
         ins: list[str] = []
         for cohort in ("core", "newcomer"):
-            cohort_out = leg_out[leg_out["cohort"] == cohort].head(max_per_leg)
-            cohort_in = leg_in[leg_in["cohort"] == cohort].head(max_per_leg)
-            n = min(len(cohort_out), len(cohort_in))
-            outs.extend(cohort_out["ticker"].tolist()[:n])
-            ins.extend(cohort_in["ticker"].tolist()[:n])
+            cohort_out = (
+                leg_out[leg_out["cohort"] == cohort] if not leg_out.empty else pd.DataFrame()
+            )
+            cohort_in = (
+                leg_in[leg_in["cohort"] == cohort] if not leg_in.empty else pd.DataFrame()
+            )
+            if cohort == "newcomer" and allow_newcomer_expansion:
+                current_newcomers = len(cohort_out)
+                spare = max(0, MAX_NEWCOMERS_PER_LEG - current_newcomers)
+                in_list = cohort_in["ticker"].tolist() if not cohort_in.empty else []
+                expand_n = min(len(in_list), spare, max_per_leg)
+                ins.extend(in_list[:expand_n])
+                rem_in = in_list[expand_n:]
+                swap_n = min(len(cohort_out), len(rem_in), max_per_leg)
+                if swap_n > 0:
+                    outs.extend(cohort_out["ticker"].tolist()[:swap_n])
+                    ins.extend(rem_in[:swap_n])
+            else:
+                c_out = cohort_out.head(max_per_leg)
+                c_in = cohort_in.head(max_per_leg)
+                n = min(len(c_out), len(c_in))
+                if n > 0:
+                    outs.extend(c_out["ticker"].tolist()[:n])
+                    ins.extend(c_in["ticker"].tolist()[:n])
         plan[leg] = {"out": outs, "in": ins}
     return plan
 
@@ -403,6 +434,13 @@ def generate_rotation_report(
 
 # ── End-to-end orchestration ─────────────────────────────────────────────────
 
+def next_month_id(d: date) -> str:
+    """Next monthly pool id after ``d``, e.g. 2026-12-27 → '2027-01'."""
+    if d.month == 12:
+        return f"{d.year + 1}-01"
+    return f"{d.year}-{d.month + 1:02d}"
+
+
 def next_quarter_id(d: date) -> str:
     """Next quarter id after ``d``, e.g. 2026-08-09 → '2026Q4'."""
     q = (d.month - 1) // 3 + 1
@@ -417,30 +455,35 @@ def rotate_pool(
     as_of: date | None = None,
     new_pool_id: str | None = None,
     report_dir: Path = Path("reports"),
+    *,
+    persist_yaml: bool = True,
+    persist_dynamic: bool = True,
 ) -> dict:
-    """Run one quarterly rotation end-to-end and return a summary.
+    """Run one monthly rotation end-to-end and return a summary.
 
-    Pipeline: load universe → assemble snapshot/prices/research frames from
-    DuckDB → score inactivity + entrants → build plan → apply to
-    universe.yaml → archive membership + changes → write rotation report.
-
-    ``new_pool_id`` defaults to the quarter after ``as_of`` (which defaults to
-    today). Failures are logged, never fatal: the rotation is advisory in the
-    sense that a broken score simply excludes that name.
+    Pipeline: expire stale hotspots → load merged universe (YAML + DuckDB
+    ``universe_dynamic``) → score inactivity + entrants (including active
+    ``hotspot`` candidates) → build plan (with expandable ``newcomer`` slots
+    up to ``MAX_NEWCOMERS_PER_LEG``) → persist via ``universe_dynamic`` and
+    (when writable) ``universe.yaml`` → archive membership + changes → report.
     """
     import duckdb
 
     from arf.config import load_universe
     from arf.db import (
+        expire_stale_hotspots,
         query_pool_changes,  # noqa: F401  (import check in tests)
         upsert_pool_changes,
         upsert_pool_membership,
+        upsert_universe_dynamic,
     )
 
     as_of = as_of or date.today()
-    new_pool_id = new_pool_id or next_quarter_id(as_of)
+    new_pool_id = new_pool_id or next_month_id(as_of)
 
-    universe = load_universe(universe_path)
+    expired_count = expire_stale_hotspots(conn, as_of)
+    universe = load_universe(universe_path, conn=conn, as_of=as_of)
+    entry_by_ticker = {e.ticker.upper(): e for e in universe}
     cohort_map = {e.ticker: e.cohort for e in universe}
 
     snapshot_df = conn.execute("SELECT * FROM snapshots").fetchdf()
@@ -458,25 +501,92 @@ def rotate_pool(
         snapshot_df["cohort"] = snapshot_df["ticker"].map(cohort_map)
 
     inactive = inactivity_scores(snapshot_df, prices_df)
-    watch = [
+    candidates = [
         e for e in universe
-        if e.cohort == "watch" and e.leg in ("US", "China") and e.pool is None
+        if e.leg in ("US", "China")
+        and (
+            (e.cohort == "watch" and e.pool is None)
+            or e.cohort == "hotspot"
+        )
     ]
-    entrants = entrant_scores(watch, prices_df, research_df, as_of)
+    entrants = entrant_scores(candidates, prices_df, research_df, as_of)
 
     for leg in ("US", "China"):
-        if not any(e.leg == leg for e in watch):
+        if not any(e.leg == leg for e in candidates):
             log.warning(
-                "Rotation: no watchlist candidates for the %s leg — it cannot "
+                "Rotation: no watchlist/hotspot candidates for the %s leg — it cannot "
                 "rotate. Add `cohort: watch` entries to %s.",
                 leg, universe_path,
             )
 
-    plan = build_rotation_plan(inactive, entrants)
-    changed = apply_rotation(universe_path, plan, new_pool_id, entrants)
+    plan = build_rotation_plan(inactive, entrants, allow_newcomer_expansion=True)
+    entrant_cohort = (
+        dict(zip(entrants["ticker"], entrants["cohort"], strict=False))
+        if not entrants.empty
+        else {}
+    )
 
-    # Archive the new membership (re-read the file so it is authoritative).
-    new_universe = load_universe(universe_path)
+    changed: list[dict] = []
+    if persist_yaml:
+        try:
+            changed = apply_rotation(universe_path, plan, new_pool_id, entrants)
+        except OSError as exc:
+            log.warning("Could not write %s (%s) — persisting rotation to universe_dynamic only", universe_path, exc)
+            persist_yaml = False
+
+    if not persist_yaml:
+        for leg, pair in plan.items():
+            for ticker in pair["out"]:
+                changed.append({"ticker": ticker, "leg": leg, "direction": "out"})
+            for ticker in pair["in"]:
+                changed.append({"ticker": ticker, "leg": leg, "direction": "in"})
+
+    if persist_dynamic and changed:
+        dyn_rows: list[dict] = []
+        for c in changed:
+            tk = str(c["ticker"]).strip().upper()
+            ent = entry_by_ticker.get(tk)
+            if ent is None:
+                continue
+            if c["direction"] == "out":
+                dyn_rows.append({
+                    "ticker": tk,
+                    "name": ent.name,
+                    "leg": ent.leg,
+                    "layer": ent.layer,
+                    "pure_play_pct": ent.pure_play_pct,
+                    "primary_exchange": ent.primary_exchange,
+                    "policy_premium": ent.policy_premium,
+                    "cohort": "watch",
+                    "pool": None,
+                    "listed_at": ent.listed_at,
+                    "source": "monthly_rotation",
+                    "rationale": f"Rotated out in {new_pool_id}",
+                    "expires_at": None,
+                    "active": True,
+                })
+            else:
+                target_cohort = entrant_cohort.get(tk, "core")
+                dyn_rows.append({
+                    "ticker": tk,
+                    "name": ent.name,
+                    "leg": ent.leg,
+                    "layer": ent.layer,
+                    "pure_play_pct": ent.pure_play_pct,
+                    "primary_exchange": ent.primary_exchange,
+                    "policy_premium": ent.policy_premium,
+                    "cohort": target_cohort,
+                    "pool": new_pool_id,
+                    "listed_at": ent.listed_at,
+                    "source": "monthly_rotation",
+                    "rationale": f"Promoted in {new_pool_id}",
+                    "expires_at": None,
+                    "active": True,
+                })
+        upsert_universe_dynamic(conn, dyn_rows)
+
+    # Re-load merged universe so membership archive reflects both YAML & DB overlays.
+    new_universe = load_universe(universe_path, conn=conn, as_of=as_of)
     new_cohorts = {e.ticker: e.cohort for e in new_universe}
     membership = [
         {
@@ -484,10 +594,13 @@ def rotate_pool(
             "leg": e.leg,
             "cohort": e.cohort,
             "listed_at": e.listed_at,
-            "reason": "quarterly rotation",
+            "reason": "monthly rotation",
         }
         for e in new_universe
-        if e.pool == new_pool_id
+        if (
+            e.pool == new_pool_id
+            or (e.pool is not None and e.cohort in ("core", "newcomer", "hotspot"))
+        )
     ]
     upsert_pool_membership(conn, new_pool_id, membership)
 
@@ -495,10 +608,8 @@ def rotate_pool(
         {
             "ticker": c["ticker"],
             "direction": c["direction"],
-            # Post-rotation cohort: an incoming name's cohort is assigned by
-            # apply_rotation, so the pre-rotation map would record "watch".
             "cohort": new_cohorts.get(c["ticker"], cohort_map.get(c["ticker"])),
-            "reason": "rotation",
+            "reason": "monthly rotation",
         }
         for c in changed
     ]
@@ -518,10 +629,11 @@ def rotate_pool(
         "as_of": as_of.isoformat(),
         "swapped_out": n_out,
         "swapped_in": n_in,
+        "expired_hotspots": expired_count,
         "report": str(out_path),
         "plan": plan,
     }
-    log.info("Rotation %s: %d out / %d in", new_pool_id, n_out, n_in)
+    log.info("Rotation %s: %d out / %d in (expired %d hotspots)", new_pool_id, n_out, n_in, expired_count)
     return summary
 
 

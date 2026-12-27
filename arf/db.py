@@ -248,6 +248,46 @@ CREATE TABLE IF NOT EXISTS pool_membership (
 )
 """
 
+_SCHEMA_UNIVERSE_DYNAMIC = """
+CREATE TABLE IF NOT EXISTS universe_dynamic (
+    ticker           TEXT      PRIMARY KEY,
+    name             TEXT      NOT NULL,
+    leg              TEXT      NOT NULL,
+    layer            TEXT,
+    pure_play_pct    DOUBLE    DEFAULT 50.0,
+    primary_exchange TEXT      DEFAULT '',
+    policy_premium   BOOLEAN   DEFAULT FALSE,
+    cohort           TEXT      NOT NULL,
+    pool             TEXT,
+    listed_at        DATE,
+    replaces_ticker  TEXT,
+    source           TEXT      NOT NULL,
+    rationale        TEXT      DEFAULT '',
+    discovered_at    TIMESTAMP NOT NULL,
+    expires_at       DATE,
+    active           BOOLEAN   DEFAULT TRUE
+)
+"""
+
+_UNIVERSE_DYNAMIC_COLUMNS = (
+    "ticker",
+    "name",
+    "leg",
+    "layer",
+    "pure_play_pct",
+    "primary_exchange",
+    "policy_premium",
+    "cohort",
+    "pool",
+    "listed_at",
+    "replaces_ticker",
+    "source",
+    "rationale",
+    "discovered_at",
+    "expires_at",
+    "active",
+)
+
 _SCHEMA_PORTFOLIO_MTM_HISTORY = """
 CREATE TABLE IF NOT EXISTS portfolio_mtm_history (
     portfolio_id      TEXT      NOT NULL,
@@ -525,6 +565,7 @@ def init_db(path: Path = Path("data/arf.db")) -> duckdb.DuckDBPyConnection:
     conn.execute(_SCHEMA_FORECAST_REVISIONS)
     conn.execute(_SCHEMA_DILIGENCE_ASSESSMENTS)
     conn.execute(_SCHEMA_PORTFOLIO_MTM_HISTORY)
+    conn.execute(_SCHEMA_UNIVERSE_DYNAMIC)
     _migrate_legacy_forecasts_to_revisions(conn)
     from arf.news.storage import init_news_table
     init_news_table(conn)
@@ -2213,6 +2254,106 @@ def query_portfolio_mtm_history(
         ).fetchdf()
     except duckdb.CatalogException:
         return pd.DataFrame(columns=list(_PORTFOLIO_MTM_HISTORY_COLUMNS))
+
+
+def upsert_universe_dynamic(
+    conn: duckdb.DuckDBPyConnection,
+    rows: list[dict],
+) -> int:
+    """Insert or replace dynamic universe rows (IPO graduations, hotspots, rotations)."""
+    if not rows:
+        return 0
+    now_utc = datetime.now(UTC).replace(tzinfo=None)
+    placeholders = ", ".join(["?"] * len(_UNIVERSE_DYNAMIC_COLUMNS))
+    cols_sql = ", ".join(_UNIVERSE_DYNAMIC_COLUMNS)
+    sql = f"INSERT OR REPLACE INTO universe_dynamic ({cols_sql}) VALUES ({placeholders})"
+    written = 0
+    for row in rows:
+        ticker = str(row["ticker"]).strip().upper()
+        if not ticker:
+            continue
+        replaces = row.get("replaces_ticker")
+        replaces_val = str(replaces).strip().upper() if replaces else None
+        conn.execute(
+            sql,
+            [
+                ticker,
+                str(row.get("name") or ticker),
+                str(row["leg"]),
+                row.get("layer"),
+                float(row.get("pure_play_pct", 50.0)),
+                str(row.get("primary_exchange") or ""),
+                bool(row.get("policy_premium", False)),
+                str(row.get("cohort") or "hotspot"),
+                row.get("pool"),
+                row.get("listed_at"),
+                replaces_val,
+                str(row.get("source") or "auto_discovery"),
+                str(row.get("rationale") or ""),
+                row.get("discovered_at") or now_utc,
+                row.get("expires_at"),
+                bool(row.get("active", True)),
+            ],
+        )
+        written += 1
+    conn.commit()
+    return written
+
+
+def query_universe_dynamic(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    as_of: date | None = None,
+    active_only: bool = True,
+) -> pd.DataFrame:
+    """Query dynamic universe overlay rows; returns empty canonical DF if table absent."""
+    clauses: list[str] = []
+    params: list[object] = []
+    if active_only:
+        clauses.append("COALESCE(active, TRUE) = TRUE")
+    if as_of is not None:
+        clauses.append("(expires_at IS NULL OR expires_at >= ?)")
+        params.append(as_of)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    try:
+        return conn.execute(
+            f"SELECT * FROM universe_dynamic {where} ORDER BY leg ASC, cohort ASC, ticker ASC",
+            params,
+        ).fetchdf()
+    except duckdb.CatalogException:
+        return pd.DataFrame(columns=list(_UNIVERSE_DYNAMIC_COLUMNS))
+
+
+def expire_stale_hotspots(
+    conn: duckdb.DuckDBPyConnection,
+    as_of: date,
+) -> int:
+    """Deactivate expired dynamic hotspot rows (``expires_at < as_of``)."""
+    try:
+        count = conn.execute(
+            """
+            SELECT COUNT(*) FROM universe_dynamic
+            WHERE COALESCE(active, TRUE) = TRUE
+              AND expires_at IS NOT NULL
+              AND expires_at < ?
+            """,
+            [as_of],
+        ).fetchone()[0]
+        if count:
+            conn.execute(
+                """
+                UPDATE universe_dynamic
+                SET active = FALSE
+                WHERE COALESCE(active, TRUE) = TRUE
+                  AND expires_at IS NOT NULL
+                  AND expires_at < ?
+                """,
+                [as_of],
+            )
+            conn.commit()
+        return int(count)
+    except duckdb.CatalogException:
+        return 0
 
 
 

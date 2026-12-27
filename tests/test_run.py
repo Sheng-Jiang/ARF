@@ -15,10 +15,10 @@ def test_archive_active_pools_writes_membership(tmp_path):
     universe = load_universe(UNIVERSE_PATH)
     _archive_active_pools(conn, universe)
 
-    df = query_pool_membership(conn, "2026Q3")
-    assert len(df) == 100  # US 50 + China 50
+    df = query_pool_membership(conn, "2027-01")
+    assert len(df) == 109  # US 53 (45+8) + China 56 (45+11)
     assert len(df[df["cohort"] == "core"]) == 90
-    assert len(df[df["cohort"] == "newcomer"]) == 10
+    assert len(df[df["cohort"] == "newcomer"]) == 19
     assert set(df["leg"].unique()) == {"US", "China"}
     conn.close()
 
@@ -28,7 +28,7 @@ def test_archive_active_pools_idempotent(tmp_path):
     universe = load_universe(UNIVERSE_PATH)
     _archive_active_pools(conn, universe)
     _archive_active_pools(conn, universe)
-    assert len(query_pool_membership(conn, "2026Q3")) == 100
+    assert len(query_pool_membership(conn, "2027-01")) == 109
     conn.close()
 
 
@@ -36,11 +36,13 @@ def test_archive_excludes_watchlist_and_preipo(tmp_path):
     conn = init_db(tmp_path / "t.db")
     universe = load_universe(UNIVERSE_PATH)
     _archive_active_pools(conn, universe)
-    members = query_pool_membership(conn, "2026Q3")
+    members = query_pool_membership(conn, "2027-01")
     tickers = set(members["ticker"])
-    # Watchlist (GEV etc.) and Pre-IPO observation (SPACEX) must not be members.
+    # Watchlist (GEV etc.) and Pre-IPO observation (DATABRICKS) must not be members.
     assert "GEV" not in tickers
-    assert "SPACEX" not in tickers
+    assert "DATABRICKS" not in tickers
+    # Graduated mega-IPOs must now be active pool members.
+    assert {"ANT", "SPCX", "CBRS", "688825.SH", "688836.SH"} <= tickers
     conn.close()
 
 

@@ -724,14 +724,31 @@ def run_pipeline(
     if storage.is_gcs_mode():
         storage.download_db_if_present(db_path)
 
-    universe = load_universe(universe_path)
-    console.print(f"Loaded {len(universe)} universe entries")
-
     conn = init_db(db_path)
+    universe = load_universe(universe_path, conn=conn, as_of=as_of)
+    console.print(f"Loaded {len(universe)} universe entries (YAML + dynamic overlays)")
     run_id = uuid.uuid4().hex
     start_run(conn, run_id=run_id, as_of_date=as_of, trigger_source=trigger_source)
 
     try:
+        # Weekly full runs automatically scan for Pre-IPO graduations and
+        # surging 3-market AI hotspots, then reload so new names get scored now.
+        if leg is None and os.getenv("ARF_ENABLE_AUTO_DISCOVERY", "true").lower() == "true":
+            try:
+                from arf.discovery import run_auto_discovery
+
+                disc = run_auto_discovery(conn, universe, as_of)
+                if disc.get("added") or disc.get("expired"):
+                    console.print(
+                        f"Auto-discovery: +{len(disc.get('added', []))} added "
+                        f"({len(disc.get('graduations', []))} graduations, "
+                        f"{len(disc.get('hotspots', []))} hotspots), "
+                        f"{disc.get('expired', 0)} expired"
+                    )
+                    universe = load_universe(universe_path, conn=conn, as_of=as_of)
+            except Exception:
+                log.exception("Auto-discovery stage failed — continuing weekly pipeline")
+
         console.print("Fetching market data…")
         stocks = fetch_all(universe, as_of, leg=leg)
         outcomes = [(s.ticker, _outcome_for(s), s.data_source or None) for s in stocks]
@@ -981,8 +998,8 @@ def run_daily_mtm(
     if storage.is_gcs_mode():
         storage.download_db_if_present(db_path)
 
-    universe = load_universe(universe_path)
     conn = init_db(db_path)
+    universe = load_universe(universe_path, conn=conn, as_of=as_of)
     run_id = uuid.uuid4().hex
     start_run(
         conn,
@@ -1163,6 +1180,98 @@ def run_daily_mtm(
     return results
 
 
+def run_discovery(
+    as_of: date,
+    data_dir: Path = Path("data"),
+    universe_path: Path = Path("config/universe.yaml"),
+    trigger_source: str = "manual",
+) -> dict:
+    """Standalone GCS-safe auto-discovery run (Pre-IPO graduations + 3-market hotspots)."""
+    from arf.discovery import run_auto_discovery
+
+    db_path = data_dir / "arf.db"
+    if storage.is_gcs_mode():
+        storage.download_db_if_present(db_path)
+
+    conn = init_db(db_path)
+    run_id = uuid.uuid4().hex
+    start_run(conn, run_id=run_id, as_of_date=as_of, trigger_source=f"{trigger_source}:discovery")
+    try:
+        universe = load_universe(universe_path, conn=conn, as_of=as_of)
+        summary = run_auto_discovery(conn, universe, as_of)
+        added = len(summary.get("added", []))
+        finish_run(
+            conn, run_id=run_id, status="success",
+            tickers_total=added, tickers_ok=added, tickers_failed=0,
+        )
+        conn.close()
+    except Exception as exc:
+        log.exception("Discovery run failed")
+        try:
+            finish_run(
+                conn, run_id=run_id, status="error",
+                tickers_total=0, tickers_ok=0, tickers_failed=0, error_message=str(exc),
+            )
+        finally:
+            conn.close()
+        raise
+
+    if storage.is_gcs_mode():
+        storage.upload_db(db_path)
+    return summary
+
+
+def run_monthly_rotation(
+    as_of: date,
+    data_dir: Path = Path("data"),
+    report_dir: Path = Path("reports"),
+    universe_path: Path = Path("config/universe.yaml"),
+    trigger_source: str = "manual",
+) -> dict:
+    """Standalone GCS-safe monthly pool rotation persisted to DuckDB ``universe_dynamic``."""
+    from arf.pool import rotate_pool
+
+    db_path = data_dir / "arf.db"
+    if storage.is_gcs_mode():
+        storage.download_db_if_present(db_path)
+
+    conn = init_db(db_path)
+    run_id = uuid.uuid4().hex
+    start_run(conn, run_id=run_id, as_of_date=as_of, trigger_source=f"{trigger_source}:monthly-rotate")
+    try:
+        summary = rotate_pool(
+            conn,
+            universe_path=universe_path,
+            as_of=as_of,
+            report_dir=report_dir,
+            persist_yaml=False,
+            persist_dynamic=True,
+        )
+        n_in = int(summary.get("swapped_in", 0))
+        finish_run(
+            conn, run_id=run_id, status="success",
+            tickers_total=n_in, tickers_ok=n_in, tickers_failed=0,
+        )
+        conn.close()
+    except Exception as exc:
+        log.exception("Monthly rotation failed")
+        try:
+            finish_run(
+                conn, run_id=run_id, status="error",
+                tickers_total=0, tickers_ok=0, tickers_failed=0, error_message=str(exc),
+            )
+        finally:
+            conn.close()
+        raise
+
+    if storage.is_gcs_mode():
+        storage.upload_db(db_path)
+        report_path = Path(summary["report"])
+        if report_path.exists():
+            storage.upload_artifact(report_path, f"reports/{report_path.name}")
+    return summary
+
+
 def main() -> None:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Run the ARF pipeline")
@@ -1174,8 +1283,8 @@ def main() -> None:
     parser.add_argument("--universe", type=Path, default=Path("config/universe.yaml"))
     parser.add_argument("--leg", choices=["US", "China"], default=None,
                         help="Filter pipeline to a specific leg (US or China).")
-    parser.add_argument("--mode", choices=["full", "daily-mtm"], default="full",
-                        help="Pipeline mode: full weekly valuation or fast daily-mtm post-close update.")
+    parser.add_argument("--mode", choices=["full", "daily-mtm", "discovery", "monthly-rotate"], default="full",
+                        help="Pipeline mode: full weekly valuation, daily-mtm, discovery, or monthly-rotate.")
     parser.add_argument("--trigger-source", default=os.getenv("TRIGGER_SOURCE", "manual"),
                         help="Tag for the run record: manual|scheduler|webapp|lighthouse")
     parser.add_argument("--lang", choices=["en", "zh"], default=None,
@@ -1195,6 +1304,23 @@ def main() -> None:
             universe_path=args.universe,
             trigger_source=args.trigger_source,
             leg=args.leg,
+        )
+        return
+    if args.mode == "discovery":
+        run_discovery(
+            as_of=as_of,
+            data_dir=args.data_dir,
+            universe_path=args.universe,
+            trigger_source=args.trigger_source,
+        )
+        return
+    if args.mode == "monthly-rotate":
+        run_monthly_rotation(
+            as_of=as_of,
+            data_dir=args.data_dir,
+            report_dir=args.report_dir,
+            universe_path=args.universe,
+            trigger_source=args.trigger_source,
         )
         return
 

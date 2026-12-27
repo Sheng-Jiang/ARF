@@ -456,7 +456,7 @@ def compute_arf(
     for leg_name in ("US", "China"):
         if use_cohort:
             cohort_series = df["cohort"].fillna("core")
-            for cohort in ("core", "newcomer"):
+            for cohort in ("core", "newcomer", "hotspot"):
                 mask = (df["leg"] == leg_name) & (cohort_series == cohort)
                 if mask.sum() == 0:
                     continue
@@ -483,8 +483,9 @@ def compute_arf(
         leg_df["e_score"] = e.values
         leg_df["v_score"] = v.values
         leg_df["arf"] = arf_final.values
-        if cohort == "newcomer":
-            # Newcomers rank within their own group; no D1–D10 decile.
+        if cohort in ("newcomer", "hotspot"):
+            # Newcomers & market hotspots rank within their own cohort; no D1–D10 decile
+            # so the core main board and Bubble Thermometer stay pure.
             leg_df["decile"] = None
         else:
             leg_df["decile"] = leg_df["arf"].apply(
@@ -526,7 +527,7 @@ def compute_arf(
         cohort_series = df["cohort"].fillna("core")
         other_mask = ~(
             df["leg"].isin(["US", "China"])
-            & cohort_series.isin(["core", "newcomer"])
+            & cohort_series.isin(["core", "newcomer", "hotspot"])
         )
     else:
         other_mask = ~df["leg"].isin(["US", "China"])

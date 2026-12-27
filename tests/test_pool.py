@@ -280,3 +280,54 @@ class TestQuarterId:
         assert next_quarter_id(date(2026, 8, 9)) == "2026Q4"
         assert next_quarter_id(date(2026, 10, 1)) == "2027Q1"
         assert next_quarter_id(date(2026, 1, 5)) == "2026Q2"
+
+    def test_next_month_and_newcomer_expansion(self):
+        from arf.pool import build_rotation_plan, next_month_id
+
+        assert next_month_id(date(2026, 12, 27)) == "2027-01"
+        assert next_month_id(date(2027, 1, 5)) == "2027-02"
+
+        inactive = pd.DataFrame([
+            {"ticker": "CSCO", "leg": "US", "cohort": "core", "inactivity_score": 80},
+            {"ticker": "CRWV", "leg": "US", "cohort": "newcomer", "inactivity_score": 70},
+        ])
+        entrants = pd.DataFrame([
+            {"ticker": "GEV", "leg": "US", "cohort": "core", "entrant_score": 90},
+            {"ticker": "ANT", "leg": "US", "cohort": "newcomer", "entrant_score": 99},
+            {"ticker": "SPCX", "leg": "US", "cohort": "newcomer", "entrant_score": 95},
+        ])
+        plan = build_rotation_plan(inactive, entrants, allow_newcomer_expansion=True)
+        # Core swaps 1:1, while newcomers expand directly without evicting CRWV.
+        assert plan["US"]["out"] == ["CSCO"]
+        assert plan["US"]["in"] == ["GEV", "ANT", "SPCX"]
+
+    def test_rotate_pool_persists_dynamic_without_touching_yaml(self, tmp_path):
+        from arf.db import init_db, query_universe_dynamic
+        from arf.pool import rotate_pool
+
+        yaml_path = tmp_path / "universe.yaml"
+        original = (
+            "- ticker: KEEP1\n  name: Keep One\n  leg: US\n  cohort: core\n"
+            "  pool: '2027-01'\n  pure_play_pct: 50\n"
+            "- ticker: NEWIPO\n  name: New IPO\n  leg: US\n  cohort: watch\n"
+            "  pool: null\n  listed_at: '2026-12-01'\n  pure_play_pct: 90\n"
+        )
+        yaml_path.write_text(original, encoding="utf-8")
+        conn = init_db(tmp_path / "rot.db")
+        try:
+            summary = rotate_pool(
+                conn,
+                universe_path=yaml_path,
+                as_of=date(2026, 12, 27),
+                report_dir=tmp_path / "reports",
+                persist_yaml=False,
+                persist_dynamic=True,
+            )
+            assert summary["pool"] == "2027-01"
+            assert summary["swapped_in"] == 1
+            assert yaml_path.read_text(encoding="utf-8") == original
+            dyn = query_universe_dynamic(conn)
+            assert "NEWIPO" in set(dyn["ticker"])
+            assert dyn.set_index("ticker").loc["NEWIPO", "cohort"] == "newcomer"
+        finally:
+            conn.close()

@@ -2,7 +2,7 @@
 import streamlit as st
 
 from arf.health import calibration_check, coverage_report
-from webapp.data import load_news_signals, load_snapshot
+from webapp.data import load_news_signals, load_snapshot, load_universe_dynamic
 from webapp.mobile import inject_mobile_css, is_mobile
 from webapp.ui import get_current_lang, render_ask_gemini, render_sidebar, top5_display_df, tr
 
@@ -176,6 +176,61 @@ else:
         _top5(us, "🇺🇸 US Leg — Top 5 Highest ARF" if is_en else "🇺🇸 美股 — ARF前5名")
     with col_cn:
         _top5(china, "🇨🇳 China Leg — Top 5 Highest ARF" if is_en else "🇨🇳 中股 — ARF前5名")
+
+# ── Market Hotspots & Mega-IPOs (Newcomer + Dynamic Hotspot Lanes) ────────────
+_dyn_df = load_universe_dynamic(as_of=as_of)
+_hot_df = (
+    df[df["cohort"].isin(["newcomer", "hotspot"])].copy()
+    if "cohort" in df.columns
+    else df.iloc[0:0].copy()
+)
+if not _hot_df.empty:
+    import pandas as _pd
+
+    st.markdown("---")
+    st.subheader(
+        tr(
+            "🔥 市场热点与重磅新股 (Mega-IPOs & Auto-Discovered Hotspots)",
+            "🔥 Market Hotspots & Mega-IPOs (Dynamic Lanes)",
+        )
+    )
+    st.caption(
+        tr(
+            "涵盖 ANT / SPCX / CBRS / 688825.SH / 688836.SH / 688795.SH / 688802.SH / 688801.SH / 6082.HK 等新股及每周自动发现的三市场热点（不污染核心 D1–D10 十分位与泡沫温度计）。",
+            "Tracks fast-tracked mega-IPOs (ANT, SPCX, CBRS, CXMT, Unitree, Moore Threads, MetaX, Enflame, Biren) "
+            "plus weekly auto-discovered US / A-share / HKEX hotspots without distorting core D1–D10 deciles.",
+        )
+    )
+    _rationale_map: dict[str, str] = {}
+    if not _dyn_df.empty and {"ticker", "rationale"}.issubset(_dyn_df.columns):
+        _rationale_map = {
+            str(r["ticker"]).upper(): str(r["rationale"] or "")
+            for _, r in _dyn_df.iterrows()
+        }
+    _hot_df = _hot_df.sort_values("market_cap_usd", ascending=False, na_position="last")
+    _hot_disp = _pd.DataFrame({
+        tr("代码", "Ticker"): _hot_df["ticker"],
+        tr("名称", "Name"): _hot_df["name"],
+        tr("市场", "Leg"): _hot_df["leg"],
+        tr("队列", "Cohort"): _hot_df["cohort"].map(
+            lambda c: ("🔥 热点" if c == "hotspot" else "🆕 新股") if not is_en else ("🔥 Hotspot" if c == "hotspot" else "🆕 Mega-IPO")
+        ),
+        tr("层级", "Layer"): _hot_df["layer"].fillna("—"),
+        tr("价格", "Price"): _hot_df["price"].map(lambda v: f"{v:,.2f}" if _pd.notna(v) else "—"),
+        tr("市值($B)", "MCap($B)"): _hot_df["market_cap_usd"].map(
+            lambda v: f"${v / 1e9:,.1f}B" if _pd.notna(v) else "—"
+        ),
+        "ARF": _hot_df["arf"].map(lambda v: f"{v:.1f}" if _pd.notna(v) else "—"),
+        tr("风控", "Flags"): [
+            "⚠" if bool(s) else ""
+            for s in (_hot_df["solvency_stress_flag"] if "solvency_stress_flag" in _hot_df.columns else [False] * len(_hot_df))
+        ],
+        tr("来源说明", "Source / Note"): [
+            _rationale_map.get(str(t).upper(), "Seed 2027-01 pool")
+            for t in _hot_df["ticker"]
+        ],
+    })
+    st.dataframe(_hot_disp, hide_index=True, use_container_width=True)
 
 # ── Real-Time Financial Press Pulse (WSJ & NYT) ──────────────────────────────
 press_news = load_news_signals(days=14, min_relevance=0.25, limit=3)
