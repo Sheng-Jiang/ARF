@@ -11,13 +11,24 @@ from a notebook. Data loading lives in `webapp.data` for the webapp and in
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
+from arf.fetchers.fx import (
+    DEFAULT_CHF,
+    DEFAULT_CNY,
+    DEFAULT_DKK,
+    DEFAULT_EUR,
+    DEFAULT_GBP,
+    DEFAULT_HKD,
+)
 from arf.fund import (
     ALPHA_MODEL_REGISTRY,
     Fund,
@@ -29,6 +40,8 @@ from arf.fund import (
     load_spec,
     score,
 )
+
+logger = logging.getLogger(__name__)
 
 LAYER_LABELS = {
     "L1": "L1 能源与算力中心",
@@ -49,11 +62,12 @@ LAYER_LABELS_EN = {
 
 _DEFAULT_FX_PER_USD: dict[str, float] = {
     "USD": 1.0,
-    "CNY": 6.7034,
-    "HKD": 7.8352,
-    "EUR": 0.92,
-    "CHF": 0.88,
-    "GBP": 0.79,
+    "CNY": DEFAULT_CNY,
+    "HKD": DEFAULT_HKD,
+    "EUR": DEFAULT_EUR,
+    "CHF": DEFAULT_CHF,
+    "DKK": DEFAULT_DKK,
+    "GBP": DEFAULT_GBP,
 }
 
 _CURRENCY_SYMBOLS: dict[str, str] = {
@@ -96,14 +110,19 @@ def normalize_prices_to_currency(
     target_currency: str = "USD",
     fx_rates: dict[str, float] | None = None,
     align_dates: list[date] | None = None,
+    max_ffill_days: int = 3,
 ) -> dict[str, pd.DataFrame]:
     """Scale OHLC price frames into *target_currency* and optionally align holiday gaps.
 
     When *align_dates* is provided (e.g. benchmark trading sessions), each frame is
-    forward-filled strictly from prior closes (``<= session``, zero look-ahead) so
-    cross-exchange holidays (e.g. HK closed on Dec 25 while SSE is open) do not
-    break ``arf.fund`` exact-session marking.
+    forward-filled strictly from prior closes (``<= session``, zero look-ahead) up to
+    *max_ffill_days* consecutive sessions so short cross-exchange holidays (e.g. HK
+    closed on Dec 25 while SSE is open) bridge cleanly without fabricating flat prices
+    for longer suspensions (停牌), delistings, or failed fetches.
     """
+    if max_ffill_days < 0:
+        raise ValueError("max_ffill_days must be >= 0")
+
     rates = dict(_DEFAULT_FX_PER_USD)
     if fx_rates:
         for ccy, rate in fx_rates.items():
@@ -135,16 +154,23 @@ def normalize_prices_to_currency(
             valid_dates = [d for d in align_sorted if d >= first_dt]
             if valid_dates:
                 df = df.set_index("date").reindex(sorted(set(df["date"]).union(valid_dates)))
-                # Strictly forward-fill from prior trading days only (zero look-ahead)
-                if "close" in df.columns:
-                    df["close"] = df["close"].ffill()
+                # Strictly forward-fill from prior trading days only, bounded to
+                # short cross-exchange holidays (zero look-ahead; longer gaps stay missing).
+                if "close" in df.columns and max_ffill_days > 0:
+                    df["close"] = df["close"].ffill(limit=max_ffill_days)
                 for col in ("open", "high", "low"):
                     if col in df.columns:
-                        df[col] = df[col].ffill().fillna(df["close"])
+                        if max_ffill_days > 0:
+                            df[col] = df[col].ffill(limit=max_ffill_days)
+                        if "close" in df.columns:
+                            df[col] = df[col].fillna(df["close"])
                 if "volume" in df.columns:
                     df["volume"] = df["volume"].fillna(0)
                 df["ticker"] = ticker
-                df = df.loc[df.index.isin(valid_dates)].reset_index().rename(columns={"index": "date"})
+                df = df.loc[df.index.isin(valid_dates)]
+                if "close" in df.columns:
+                    df = df.dropna(subset=["close"])
+                df = df.reset_index().rename(columns={"index": "date"})
 
         out[ticker] = df.reset_index(drop=True)
     return out
@@ -217,7 +243,7 @@ class PreloadedDataClient:
 class CockpitState:
     """Everything the page renders, derived from one replay."""
 
-    kpis: dict[str, float | int | None]
+    kpis: dict[str, float | int | str | None]
     positions: pd.DataFrame
     layer_exposure: pd.DataFrame
     staged_orders: pd.DataFrame
@@ -228,6 +254,50 @@ class CockpitState:
     last_session: str
     order_note: str = ""
     notes: list[str] = field(default_factory=list)
+
+
+def filter_complete_replay_universe(
+    universe: Sequence[str],
+    prices: dict[str, pd.DataFrame],
+    required_dates: Sequence[date],
+) -> tuple[list[str], list[str]]:
+    """Keep only tickers that have a finite positive close on every date in *required_dates*.
+
+    Returns ``(kept_tickers, dropped_tickers)`` preserving input order and deduplicating
+    tickers in uppercase. When *required_dates* is empty, all unique tickers are kept.
+    """
+    unique_universe = list(
+        dict.fromkeys(str(t).strip().upper() for t in universe if str(t).strip())
+    )
+    req_set = {pd.Timestamp(d).date() for d in required_dates}
+    if not req_set:
+        return unique_universe, []
+
+    frames_by_ticker = {
+        str(k).strip().upper(): df for k, df in prices.items() if df is not None and not df.empty
+    }
+    kept: list[str] = []
+    dropped: list[str] = []
+    for ticker in unique_universe:
+        frame = frames_by_ticker.get(ticker)
+        if frame is None or "date" not in frame.columns or "close" not in frame.columns:
+            dropped.append(ticker)
+            continue
+        valid_dates: set[date] = set()
+        for raw_d, raw_c in zip(frame["date"], frame["close"], strict=False):
+            if pd.isna(raw_d) or pd.isna(raw_c):
+                continue
+            try:
+                close_val = float(raw_c)
+            except (TypeError, ValueError):
+                continue
+            if isfinite(close_val) and close_val > 0:
+                valid_dates.add(pd.Timestamp(raw_d).date())
+        if req_set.issubset(valid_dates):
+            kept.append(ticker)
+        else:
+            dropped.append(ticker)
+    return kept, dropped
 
 
 def run_replay(
@@ -256,9 +326,36 @@ def run_replay(
             staff.append(cls(**params))
         models[strategy.name] = staff
 
+    active_universe = list(universe)
+    prices_upper = {str(k).strip().upper(): v for k, v in prices.items()}
+    bench_df = prices_upper.get(spec.benchmark.strip().upper())
+    if bench_df is not None and not bench_df.empty and "date" in bench_df.columns:
+        start_d = date.fromisoformat(start)
+        end_d = date.fromisoformat(end)
+        req_dates = sorted(
+            {
+                pd.Timestamp(d).date()
+                for d in bench_df["date"].dropna()
+                if start_d <= pd.Timestamp(d).date() <= end_d
+            }
+        )
+        if req_dates:
+            active_universe, dropped = filter_complete_replay_universe(
+                universe, prices, req_dates
+            )
+            if dropped:
+                logger.warning(
+                    "run_replay(%s): excluded %d ticker(s) with incomplete bar coverage over %s..%s: %s",
+                    spec.name,
+                    len(dropped),
+                    start,
+                    end,
+                    ", ".join(dropped),
+                )
+
     fund = Fund(spec, models=models)
     client = PreloadedDataClient(prices)
-    return backtest_fund(fund, start, end, client, list(universe))
+    return backtest_fund(fund, start, end, client, active_universe)
 
 
 def replay_window(as_of: date, days: int = 120) -> tuple[str, str]:

@@ -44,11 +44,59 @@ def test_default_cio_book_validates_cleanly():
     assert cn.inception_date == date(2026, 12, 21)
     assert us.inception_date == date(2026, 12, 21)
 
-    # Exact inception reconciliation at cost basis (no live price override)
+    # Exact inception reconciliation at cost basis without injected FX rates:
+    # unobserved cross-currency FX falls back to entry_fx (no phantom FX P&L).
     cn_mtm = evaluate_portfolio_mtm(cn, pd.DataFrame())
     us_mtm = evaluate_portfolio_mtm(us, pd.DataFrame())
     assert cn_mtm["summary"]["nav"] == pytest.approx(100_000.00, abs=0.05)
+    assert cn_mtm["summary"]["unrealized_pnl"] == pytest.approx(0.0, abs=0.05)
     assert us_mtm["summary"]["nav"] == pytest.approx(10_000.00, abs=0.01)
+    assert us_mtm["summary"]["unrealized_pnl"] == pytest.approx(0.0, abs=0.01)
+
+
+def test_evaluate_portfolio_mtm_us_only_snapshot_keeps_entry_fx():
+    from arf.cio_book import (
+        DEFAULT_CIO_BOOK_PATH,
+        evaluate_portfolio_mtm,
+        get_portfolio,
+        load_cio_book,
+    )
+
+    book = load_cio_book(DEFAULT_CIO_BOOK_PATH)
+    assert book is not None
+    cn = get_portfolio(book, "cn_hk_100k")
+    assert cn is not None
+
+    # A US-only snapshot has no observed CNY/HKD FX rates, so 0700.HK must stay at entry_fx.
+    us_only_snap = pd.DataFrame([
+        {
+            "ticker": "NVDA", "name": "NVIDIA", "layer": "L2", "currency": "USD",
+            "fx_rate_usd": 1.0, "price": 150.0, "arf": 50.0, "decile": 5,
+            "froth_flag": False, "solvency_stress_flag": False, "as_of_date": date(2026, 12, 24),
+        }
+    ])
+    mtm_no_fx = evaluate_portfolio_mtm(cn, us_only_snap)
+    assert mtm_no_fx["summary"]["nav"] == pytest.approx(100_000.00, abs=0.05)
+    assert mtm_no_fx["summary"]["unrealized_pnl"] == pytest.approx(0.0, abs=0.05)
+
+    # Once CNY and HKD FX rates are actually observed, live FX moves are reflected.
+    fx_snap = pd.DataFrame([
+        {
+            "ticker": "300308.SZ", "name": "InnoLight", "layer": "L3", "currency": "CNY",
+            "fx_rate_usd": 6.70, "price": 445.58, "arf": 60.0, "decile": 4,
+            "froth_flag": False, "solvency_stress_flag": False, "as_of_date": date(2026, 12, 24),
+        },
+        {
+            "ticker": "0700.HK", "name": "Tencent", "layer": "L5", "currency": "HKD",
+            "fx_rate_usd": 7.50, "price": 349.40, "arf": 45.0, "decile": 6,
+            "froth_flag": False, "solvency_stress_flag": False, "as_of_date": date(2026, 12, 24),
+        },
+    ])
+    mtm_with_fx = evaluate_portfolio_mtm(cn, fx_snap)
+    hk_row = mtm_with_fx["positions"].set_index("ticker").loc["0700.HK"]
+    expected_mv = 50 * 349.40 * (6.70 / 7.50)
+    assert hk_row["market_value_base"] == pytest.approx(expected_mv, abs=0.05)
+    assert hk_row["pnl_base"] > 0
 
 
 def test_evaluate_portfolio_mtm_hkd_to_cny_and_pnl():
@@ -82,6 +130,84 @@ def test_evaluate_portfolio_mtm_hkd_to_cny_and_pnl():
     assert pos["market_value_base"] == pytest.approx(100 * 400.0 * (6.70 / 7.80), abs=0.05)
     assert pos["pnl_base"] == pytest.approx(pos["market_value_base"] - pos["cost_value_base"], abs=0.05)
     assert mtm["summary"]["nav"] == pytest.approx(pos["market_value_base"] + 10_000.0, abs=0.05)
+
+
+def test_evaluate_portfolio_mtm_pre_inception_holds_at_cost():
+    from arf.cio_book import BookHolding, PortfolioBook, evaluate_portfolio_mtm
+
+    p = PortfolioBook(
+        id="us_test",
+        name="美股测试",
+        name_en="US Test",
+        leg="US",
+        currency="USD",
+        inception_date=date(2026, 12, 21),
+        initial_capital=10_000.0,
+        cash_reserve=2_000.0,
+        benchmark="SPY",
+        holdings=[
+            BookHolding(ticker="NVDA", shares=50, cost_basis=160.0, currency="USD"),
+        ],
+    )
+    old_snap = pd.DataFrame([
+        {
+            "ticker": "NVDA", "name": "NVIDIA", "layer": "L2", "currency": "USD",
+            "fx_rate_usd": 1.0, "price": 90.0, "arf": 50.0, "decile": 5,
+            "froth_flag": False, "solvency_stress_flag": False, "as_of_date": date(2026, 11, 1),
+        }
+    ])
+    mtm = evaluate_portfolio_mtm(
+        p,
+        old_snap,
+        latest_prices={"NVDA": (date(2026, 11, 1), 90.0)},
+        as_of=date(2026, 11, 1),
+    )
+    assert mtm["summary"]["pre_inception"] is True
+    assert mtm["summary"]["name_en"] == "US Test"
+    assert mtm["summary"]["nav"] == pytest.approx(10_000.0, abs=0.01)
+    assert mtm["summary"]["unrealized_pnl"] == 0.0
+    assert mtm["summary"]["total_return_pct"] == 0.0
+    assert mtm["positions"].iloc[0]["live_price"] == pytest.approx(160.0)
+    assert mtm["positions"].iloc[0]["pnl_base"] == 0.0
+
+
+def test_portfolio_book_rejects_incomplete_or_missing_fx_holdings():
+    from arf.cio_book import BookHolding, PortfolioBook
+
+    # Missing shares
+    with pytest.raises(ValidationError, match="shares"):
+        PortfolioBook(
+            id="p1", name="P1", leg="US", currency="USD",
+            inception_date=date(2026, 12, 21), initial_capital=10_000.0, benchmark="SPY",
+            holdings=[BookHolding(ticker="NVDA", cost_basis=140.0, currency="USD")],
+        )
+    # Missing cost_basis
+    with pytest.raises(ValidationError, match="cost_basis"):
+        PortfolioBook(
+            id="p2", name="P2", leg="US", currency="USD",
+            inception_date=date(2026, 12, 21), initial_capital=10_000.0, benchmark="SPY",
+            holdings=[BookHolding(ticker="NVDA", shares=10, currency="USD")],
+        )
+    # Cross-currency holding missing cost_fx_rate
+    with pytest.raises(ValidationError, match="cost_fx_rate"):
+        PortfolioBook(
+            id="p3", name="P3", leg="China", currency="CNY",
+            inception_date=date(2026, 12, 21), initial_capital=100_000.0, benchmark="510300.SH",
+            holdings=[BookHolding(ticker="0700.HK", shares=50, cost_basis=350.0, currency="HKD")],
+        )
+
+
+def test_shared_fx_defaults_match_fetchers_fx():
+    from arf.cio import _DEFAULT_FX_PER_USD
+    from arf.cio_book import _FALLBACK_FX_PER_USD
+    from arf.fetchers.fx import DEFAULT_CHF, DEFAULT_CNY, DEFAULT_EUR, DEFAULT_GBP, DEFAULT_HKD
+
+    for table in (_DEFAULT_FX_PER_USD, _FALLBACK_FX_PER_USD):
+        assert table["CNY"] == DEFAULT_CNY
+        assert table["HKD"] == DEFAULT_HKD
+        assert table["EUR"] == DEFAULT_EUR
+        assert table["CHF"] == DEFAULT_CHF
+        assert table["GBP"] == DEFAULT_GBP
 
 
 def test_load_cio_book_missing_returns_none(tmp_path: Path):
