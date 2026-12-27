@@ -1358,4 +1358,95 @@ class TestDiligenceAssessments:
         ]
 
 
+class TestDailyMtmStorage:
+    def test_upsert_technical_metrics_preserves_other_legs_same_date(self, conn):
+        from arf.db import query_technical_metrics, upsert_technical_metrics
+
+        d = date(2026, 12, 27)
+        cn_df = pd.DataFrame([{"ticker": "300308.SZ", "technical_score": 78.0, "rsi": 60.0}])
+        us_df = pd.DataFrame([{"ticker": "NVDA", "technical_score": 84.0, "rsi": 65.0}])
+
+        upsert_technical_metrics(conn, cn_df, d)
+        upsert_technical_metrics(conn, us_df, d)
+
+        got = query_technical_metrics(conn, d).set_index("ticker")
+        assert set(got.index) == {"300308.SZ", "NVDA"}
+        assert got.loc["300308.SZ", "technical_score"] == pytest.approx(78.0)
+        assert got.loc["NVDA", "technical_score"] == pytest.approx(84.0)
+
+        # Updating one ticker replaces only that ticker on the same date.
+        upsert_technical_metrics(
+            conn, pd.DataFrame([{"ticker": "NVDA", "technical_score": 88.0, "rsi": 68.0}]), d
+        )
+        got2 = query_technical_metrics(conn, d).set_index("ticker")
+        assert set(got2.index) == {"300308.SZ", "NVDA"}
+        assert got2.loc["300308.SZ", "technical_score"] == pytest.approx(78.0)
+        assert got2.loc["NVDA", "technical_score"] == pytest.approx(88.0)
+
+    def test_portfolio_mtm_history_roundtrip_and_idempotent_replace(self, conn):
+        from arf.db import query_portfolio_mtm_history, upsert_portfolio_mtm_history
+
+        d1 = date(2026, 12, 24)
+        d2 = date(2026, 12, 25)
+        pos_cn = pd.DataFrame([{"ticker": "300308.SZ", "shares": 40, "market_value_base": 18000.0}])
+        pos_us = pd.DataFrame([{"ticker": "NVDA", "shares": 13, "market_value_base": 1900.0}])
+
+        upsert_portfolio_mtm_history(
+            conn,
+            summary={
+                "portfolio_id": "cn_hk_100k", "leg": "China", "currency": "CNY",
+                "initial_capital": 100_000.0, "cash_reserve": 6_000.0, "cost_invested": 94_000.0,
+                "market_value": 92_000.0, "nav": 98_000.0, "unrealized_pnl": -2_000.0,
+                "total_return_pct": -0.02, "invested_pct": 0.9388,
+            },
+            positions_df=pos_cn, as_of_date=d1,
+            benchmark="510300.SH", benchmark_close=4.0, fx_rates={"USD": 1.0, "CNY": 6.7},
+        )
+        upsert_portfolio_mtm_history(
+            conn,
+            summary={
+                "portfolio_id": "us_10k", "leg": "US", "currency": "USD",
+                "initial_capital": 10_000.0, "cash_reserve": 400.0, "cost_invested": 9_600.0,
+                "market_value": 9_700.0, "nav": 10_100.0, "unrealized_pnl": 100.0,
+                "total_return_pct": 0.01, "invested_pct": 0.9604,
+            },
+            positions_df=pos_us, as_of_date=d1,
+            benchmark="SPY", benchmark_close=740.0, fx_rates={"USD": 1.0},
+        )
+        # Replace cn_hk_100k for d1 and add d2; us_10k must stay intact.
+        upsert_portfolio_mtm_history(
+            conn,
+            summary={
+                "portfolio_id": "cn_hk_100k", "leg": "China", "currency": "CNY",
+                "initial_capital": 100_000.0, "cash_reserve": 6_000.0, "cost_invested": 94_000.0,
+                "market_value": 93_000.0, "nav": 99_000.0, "unrealized_pnl": -1_000.0,
+                "total_return_pct": -0.01, "invested_pct": 0.9394,
+            },
+            positions_df=pos_cn, as_of_date=d1,
+            benchmark="510300.SH", benchmark_close=4.05, fx_rates={"USD": 1.0, "CNY": 6.71},
+        )
+        upsert_portfolio_mtm_history(
+            conn,
+            summary={
+                "portfolio_id": "cn_hk_100k", "leg": "China", "currency": "CNY",
+                "initial_capital": 100_000.0, "cash_reserve": 6_000.0, "cost_invested": 94_000.0,
+                "market_value": 95_000.0, "nav": 101_000.0, "unrealized_pnl": 1_000.0,
+                "total_return_pct": 0.01, "invested_pct": 0.9406,
+            },
+            positions_df=pos_cn, as_of_date=d2,
+            benchmark="510300.SH", benchmark_close=4.10, fx_rates={"USD": 1.0, "CNY": 6.72},
+        )
+
+        all_rows = query_portfolio_mtm_history(conn)
+        assert len(all_rows) == 3
+
+        cn_rows = query_portfolio_mtm_history(conn, "cn_hk_100k")
+        assert len(cn_rows) == 2
+        assert list(cn_rows["nav"]) == pytest.approx([99_000.0, 101_000.0])
+
+        us_rows = query_portfolio_mtm_history(conn, "us_10k")
+        assert len(us_rows) == 1
+        assert us_rows.iloc[0]["nav"] == pytest.approx(10_100.0)
+
+
 

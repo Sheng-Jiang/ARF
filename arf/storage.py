@@ -25,6 +25,25 @@ log = logging.getLogger(__name__)
 
 DEFAULT_GCS_ENDPOINT = "https://storage.googleapis.com"
 
+# Last known GCS object generation per resolved local path. Used as an
+# optimistic-concurrency guard on native SDK uploads so concurrent jobs
+# (daily Asia/US MTM vs. weekly full run) cannot silently clobber each other.
+_DOWNLOADED_GENERATIONS: dict[Path, int] = {}
+
+
+class GCSGenerationConflictError(RuntimeError):
+    """Raised when GCS arf.db changed between download and upload (HTTP 412)."""
+
+
+def get_downloaded_generation(local_path: Path) -> int | None:
+    """Return the recorded GCS generation for *local_path*, or ``None``."""
+    return _DOWNLOADED_GENERATIONS.get(local_path.resolve())
+
+
+def reset_downloaded_generations() -> None:
+    """Clear recorded GCS object generations (used by tests)."""
+    _DOWNLOADED_GENERATIONS.clear()
+
 
 def is_gcs_mode() -> bool:
     return (
@@ -168,17 +187,49 @@ def download_db_if_present(local_path: Path) -> bool:
     if _get_hmac_credentials():
         return _hmac_download_file(bucket_name, object_name, local_path)
 
+    key = local_path.resolve()
     blob = _bucket().blob(object_name)
     if not blob.exists():
-        log.info("No existing %s in GCS — starting fresh", object_name)
+        _DOWNLOADED_GENERATIONS[key] = 0
+        log.info("No existing %s in GCS — starting fresh (expected gen 0)", object_name)
         return False
+
+    blob.reload()
+    if getattr(blob, "generation", None) is not None:
+        _DOWNLOADED_GENERATIONS[key] = int(blob.generation)
+    else:
+        _DOWNLOADED_GENERATIONS.pop(key, None)
+
     local_path.parent.mkdir(parents=True, exist_ok=True)
-    blob.download_to_filename(str(local_path))
-    log.info("Downloaded gs://%s/%s -> %s", blob.bucket.name, object_name, local_path)
+    tmp_path = local_path.with_name(local_path.name + ".part")
+    try:
+        blob.download_to_filename(str(tmp_path))
+        os.replace(tmp_path, local_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    log.info(
+        "Downloaded gs://%s/%s (gen=%s) -> %s",
+        blob.bucket.name,
+        object_name,
+        _DOWNLOADED_GENERATIONS.get(key),
+        local_path,
+    )
     return True
 
 
-def upload_db(local_path: Path) -> None:
+def _is_precondition_failed(exc: Exception) -> bool:
+    return (
+        exc.__class__.__name__ == "PreconditionFailed"
+        or getattr(exc, "code", None) == 412
+    )
+
+
+def upload_db(
+    local_path: Path,
+    *,
+    expected_generation: int | None = None,
+    require_generation_match: bool = True,
+) -> None:
     if not is_gcs_mode():
         return
     object_name = os.getenv("GCS_DB_OBJECT", "arf.db")
@@ -188,9 +239,40 @@ def upload_db(local_path: Path) -> None:
         _hmac_upload_file(local_path, bucket_name, object_name)
         return
 
+    key = local_path.resolve()
+    gen = (
+        expected_generation
+        if expected_generation is not None
+        else _DOWNLOADED_GENERATIONS.get(key)
+    )
     blob = _bucket().blob(object_name)
-    blob.upload_from_filename(str(local_path))
-    log.info("Uploaded %s -> gs://%s/%s", local_path, blob.bucket.name, object_name)
+    try:
+        if require_generation_match and gen is not None:
+            blob.upload_from_filename(str(local_path), if_generation_match=gen)
+        else:
+            blob.upload_from_filename(str(local_path))
+    except Exception as exc:
+        if require_generation_match and gen is not None and _is_precondition_failed(exc):
+            raise GCSGenerationConflictError(
+                f"gs://{bucket_name}/{object_name} changed since generation {gen}; "
+                "refusing to overwrite"
+            ) from exc
+        raise
+
+    if getattr(blob, "generation", None) is None:
+        try:
+            blob.reload()
+        except Exception:  # noqa: BLE001 — non-fatal refresh after upload
+            log.debug("Could not reload blob generation after upload for %s", object_name)
+    if getattr(blob, "generation", None) is not None:
+        _DOWNLOADED_GENERATIONS[key] = int(blob.generation)
+    log.info(
+        "Uploaded %s -> gs://%s/%s (gen=%s)",
+        local_path,
+        blob.bucket.name,
+        object_name,
+        _DOWNLOADED_GENERATIONS.get(key),
+    )
 
 
 def upload_artifact(local_path: Path, object_name: str) -> None:

@@ -430,3 +430,68 @@ def test_leg_scoped_run_skips_weekly_cio_briefings(tmp_path):
         )
     mock_briefings.assert_not_called()
     assert not isinstance(pd.DataFrame(), type(None))
+
+
+def test_run_daily_mtm_scopes_by_leg_and_preserves_snapshots(tmp_path):
+    """China and US daily-mtm runs write only their own portfolio history,
+    never add snapshot_revisions rows, and sync financial press only on US/all."""
+    from datetime import date
+    from unittest.mock import patch
+
+    import pandas as pd
+
+    from arf.db import init_db, query_portfolio_mtm_history, upsert_daily_prices
+    from arf.run import run_daily_mtm
+
+    data_dir = tmp_path / "data"
+    conn = init_db(data_dir / "arf.db")
+    as_of = date(2026, 12, 24)
+    upsert_daily_prices(
+        conn,
+        pd.DataFrame([
+            {"ticker": "300308.SZ", "date": as_of, "open": 440.0, "high": 450.0, "low": 438.0, "close": 445.58, "volume": 1000.0},
+            {"ticker": "0700.HK", "date": as_of, "open": 350.0, "high": 360.0, "low": 348.0, "close": 355.0, "volume": 1000.0},
+            {"ticker": "510300.SH", "date": as_of, "open": 4.0, "high": 4.05, "low": 3.98, "close": 4.02, "volume": 5000.0},
+            {"ticker": "NVDA", "date": as_of, "open": 140.0, "high": 146.0, "low": 139.0, "close": 145.0, "volume": 2000.0},
+            {"ticker": "SPY", "date": as_of, "open": 738.0, "high": 742.0, "low": 737.0, "close": 740.0, "volume": 5000.0},
+        ]),
+    )
+    snap_before = conn.execute("SELECT COUNT(*) FROM snapshot_revisions").fetchone()[0]
+    conn.close()
+
+    with (
+        patch("arf.run.storage.is_gcs_mode", return_value=False),
+        patch("arf.run._run_technical_pipeline") as mock_tech,
+        patch("arf.fetchers.fx.fetch_observed_fx_rates", return_value={"USD": 1.0, "CNY": 6.70, "HKD": 7.80}),
+        patch("arf.fetchers.prices.fetch_daily_prices_any", return_value=pd.DataFrame()),
+        patch("arf.agent.cio_loop.evaluate_thesis_watchdog", return_value=[]),
+        patch("arf.news.sync.sync_financial_press", return_value=3) as mock_press,
+    ):
+        cn_res = run_daily_mtm(as_of=as_of, data_dir=data_dir, trigger_source="scheduler", leg="China")
+        assert list(cn_res.keys()) == ["cn_hk_100k"]
+        assert mock_tech.call_count == 1
+        assert mock_tech.call_args.kwargs["leg"] == "China"
+        mock_press.assert_not_called()
+
+        us_res = run_daily_mtm(as_of=as_of, data_dir=data_dir, trigger_source="scheduler", leg="US")
+        assert list(us_res.keys()) == ["us_10k"]
+        assert mock_tech.call_count == 2
+        assert mock_tech.call_args.kwargs["leg"] == "US"
+        mock_press.assert_called_once()
+
+    conn = init_db(data_dir / "arf.db")
+    try:
+        snap_after = conn.execute("SELECT COUNT(*) FROM snapshot_revisions").fetchone()[0]
+        assert snap_after == snap_before == 0
+
+        hist = query_portfolio_mtm_history(conn)
+        assert set(hist["portfolio_id"]) == {"cn_hk_100k", "us_10k"}
+        assert len(hist) == 2
+        cn_row = hist.set_index("portfolio_id").loc["cn_hk_100k"]
+        us_row = hist.set_index("portfolio_id").loc["us_10k"]
+        assert cn_row["benchmark"] == "510300.SH"
+        assert cn_row["benchmark_close"] == pytest.approx(4.02)
+        assert us_row["benchmark"] == "SPY"
+        assert us_row["benchmark_close"] == pytest.approx(740.0)
+    finally:
+        conn.close()

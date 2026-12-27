@@ -709,6 +709,17 @@ def load_ticker_news_signals(
     )
 
 
+def load_portfolio_mtm_history(portfolio_id: str | None = None) -> pd.DataFrame:
+    """Load daily operational MTM history from DuckDB (empty DataFrame if absent)."""
+    from arf.db import query_portfolio_mtm_history
+
+    try:
+        return query_portfolio_mtm_history(_open_conn(), portfolio_id=portfolio_id)
+    except Exception:
+        log.warning("Could not load portfolio_mtm_history for %s", portfolio_id, exc_info=True)
+        return pd.DataFrame()
+
+
 def load_news_stats(days: int = 14) -> dict[str, object]:
     """Load summary telemetry for news coverage across WSJ and NYT."""
     conn = _open_conn()
