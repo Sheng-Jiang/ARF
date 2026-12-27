@@ -22,6 +22,7 @@ def _reset_env(monkeypatch):
         "AWS_SECRET_ACCESS_KEY",
     ):
         monkeypatch.delenv(key, raising=False)
+    storage.reset_downloaded_generations()
 
 
 def test_is_gcs_mode(monkeypatch):
@@ -155,3 +156,133 @@ def test_upload_artifact_hmac(tmp_path, monkeypatch):
         assert mock_put.called
         call_url = mock_put.call_args[0][0]
         assert call_url == "https://storage.googleapis.com/test-bucket/prod/snapshots/arf_2026-10-21.parquet"
+
+
+def test_native_gcs_download_and_upload_generation_match(tmp_path, monkeypatch):
+    monkeypatch.setenv("OUTPUT_TARGET", "gcs")
+    monkeypatch.setenv("GCS_BUCKET", "test-bucket")
+
+    local_db = tmp_path / "arf.db"
+    fake_blob = MagicMock()
+    fake_blob.exists.return_value = True
+    fake_blob.generation = 42
+    fake_blob.bucket.name = "test-bucket"
+
+    def _download(path: str):
+        from pathlib import Path
+
+        Path(path).write_bytes(b"duckdb-bytes")
+
+    fake_blob.download_to_filename.side_effect = _download
+    fake_bucket = MagicMock()
+    fake_bucket.blob.return_value = fake_blob
+
+    with patch("arf.storage._bucket", return_value=fake_bucket):
+        assert storage.download_db_if_present(local_db) is True
+        assert local_db.read_bytes() == b"duckdb-bytes"
+        assert not local_db.with_name("arf.db.part").exists()
+        assert storage.get_downloaded_generation(local_db) == 42
+
+        fake_blob.generation = 43
+        storage.upload_db(local_db)
+        fake_blob.upload_from_filename.assert_called_once_with(
+            str(local_db), if_generation_match=42
+        )
+        assert storage.get_downloaded_generation(local_db) == 43
+
+
+def test_native_gcs_missing_db_uses_generation_zero(tmp_path, monkeypatch):
+    monkeypatch.setenv("OUTPUT_TARGET", "gcs")
+    monkeypatch.setenv("GCS_BUCKET", "test-bucket")
+
+    local_db = tmp_path / "arf.db"
+    fake_blob = MagicMock()
+    fake_blob.exists.return_value = False
+    fake_blob.generation = None
+    fake_blob.bucket.name = "test-bucket"
+    fake_bucket = MagicMock()
+    fake_bucket.blob.return_value = fake_blob
+
+    with patch("arf.storage._bucket", return_value=fake_bucket):
+        assert storage.download_db_if_present(local_db) is False
+        assert storage.get_downloaded_generation(local_db) == 0
+
+        local_db.write_bytes(b"new-db")
+        storage.upload_db(local_db)
+        fake_blob.upload_from_filename.assert_called_once_with(
+            str(local_db), if_generation_match=0
+        )
+
+
+def test_native_gcs_upload_conflict_raises(tmp_path, monkeypatch):
+    monkeypatch.setenv("OUTPUT_TARGET", "gcs")
+    monkeypatch.setenv("GCS_BUCKET", "test-bucket")
+
+    class PreconditionFailed(Exception):
+        code = 412
+
+    local_db = tmp_path / "arf.db"
+    local_db.write_bytes(b"stale-db")
+    fake_blob = MagicMock()
+    fake_blob.upload_from_filename.side_effect = PreconditionFailed("mismatch")
+    fake_bucket = MagicMock()
+    fake_bucket.blob.return_value = fake_blob
+
+    with (
+        patch("arf.storage._bucket", return_value=fake_bucket),
+        pytest.raises(storage.GCSGenerationConflictError, match="generation 7"),
+    ):
+        storage.upload_db(local_db, expected_generation=7)
+
+
+def test_hmac_generation_locking_roundtrip_and_404(tmp_path, monkeypatch):
+    monkeypatch.setenv("OUTPUT_TARGET", "gcs")
+    monkeypatch.setenv("GCS_BUCKET", "test-bucket")
+    monkeypatch.setenv("GCS_HMAC_KEY", "my-key")
+    monkeypatch.setenv("GCS_HMAC_SECRET", "my-secret")
+
+    local_db = tmp_path / "arf.db"
+
+    # 404 records expected generation 0
+    with patch("requests.head") as mock_head:
+        mock_head.return_value.__enter__.return_value.status_code = 404
+        assert storage.download_db_if_present(local_db) is False
+        assert storage.get_downloaded_generation(local_db) == 0
+
+    # 200 captures x-goog-generation (preferring GET header)
+    mock_get_resp = MagicMock()
+    mock_get_resp.status_code = 200
+    mock_get_resp.headers = {"x-goog-generation": "101"}
+    mock_get_resp.iter_content.return_value = [b"duckdb"]
+    with patch("requests.head") as mock_head, patch("requests.get") as mock_get:
+        head_resp = mock_head.return_value.__enter__.return_value
+        head_resp.status_code = 200
+        head_resp.headers = {"x-goog-generation": "100"}
+        mock_get.return_value.__enter__.return_value = mock_get_resp
+        assert storage.download_db_if_present(local_db) is True
+        assert storage.get_downloaded_generation(local_db) == 101
+
+    # PUT sends x-goog-if-generation-match and records updated generation
+    with patch("requests.put") as mock_put:
+        mock_put.return_value.status_code = 200
+        mock_put.return_value.headers = {"x-goog-generation": "102"}
+        storage.upload_db(local_db)
+        sent_headers = mock_put.call_args.kwargs["headers"]
+        assert sent_headers["x-goog-if-generation-match"] == "101"
+        assert storage.get_downloaded_generation(local_db) == 102
+
+
+def test_hmac_upload_412_raises_without_retry(tmp_path, monkeypatch):
+    monkeypatch.setenv("OUTPUT_TARGET", "gcs")
+    monkeypatch.setenv("GCS_BUCKET", "test-bucket")
+    monkeypatch.setenv("GCS_HMAC_KEY", "my-key")
+    monkeypatch.setenv("GCS_HMAC_SECRET", "my-secret")
+
+    local_db = tmp_path / "arf.db"
+    local_db.write_bytes(b"stale-db")
+    with patch("requests.put") as mock_put:
+        mock_put.return_value.status_code = 412
+        mock_put.return_value.headers = {}
+        with pytest.raises(storage.GCSGenerationConflictError, match="generation 55"):
+            storage.upload_db(local_db, expected_generation=55)
+        assert mock_put.call_count == 1

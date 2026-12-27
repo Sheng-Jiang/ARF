@@ -248,6 +248,49 @@ CREATE TABLE IF NOT EXISTS pool_membership (
 )
 """
 
+_SCHEMA_PORTFOLIO_MTM_HISTORY = """
+CREATE TABLE IF NOT EXISTS portfolio_mtm_history (
+    portfolio_id      TEXT      NOT NULL,
+    as_of_date        DATE      NOT NULL,
+    leg               TEXT,
+    currency          TEXT      NOT NULL,
+    initial_capital   DOUBLE,
+    cash_reserve      DOUBLE,
+    cost_invested     DOUBLE,
+    market_value      DOUBLE,
+    nav               DOUBLE    NOT NULL,
+    unrealized_pnl    DOUBLE,
+    total_return_pct  DOUBLE,
+    invested_pct      DOUBLE,
+    benchmark         TEXT,
+    benchmark_close   DOUBLE,
+    fx_rates_json     TEXT,
+    positions_json    TEXT,
+    recorded_at       TIMESTAMP NOT NULL,
+    PRIMARY KEY (portfolio_id, as_of_date)
+)
+"""
+
+_PORTFOLIO_MTM_HISTORY_COLUMNS = (
+    "portfolio_id",
+    "as_of_date",
+    "leg",
+    "currency",
+    "initial_capital",
+    "cash_reserve",
+    "cost_invested",
+    "market_value",
+    "nav",
+    "unrealized_pnl",
+    "total_return_pct",
+    "invested_pct",
+    "benchmark",
+    "benchmark_close",
+    "fx_rates_json",
+    "positions_json",
+    "recorded_at",
+)
+
 _SCHEMA_POOL_CHANGES = """
 CREATE TABLE IF NOT EXISTS pool_changes (
     pool_id     TEXT        NOT NULL,
@@ -481,6 +524,7 @@ def init_db(path: Path = Path("data/arf.db")) -> duckdb.DuckDBPyConnection:
     conn.execute(_SCHEMA_FORECASTS)
     conn.execute(_SCHEMA_FORECAST_REVISIONS)
     conn.execute(_SCHEMA_DILIGENCE_ASSESSMENTS)
+    conn.execute(_SCHEMA_PORTFOLIO_MTM_HISTORY)
     _migrate_legacy_forecasts_to_revisions(conn)
     from arf.news.storage import init_news_table
     init_news_table(conn)
@@ -831,21 +875,15 @@ def upsert_daily_prices(
     if "date" in df.columns:
         df["date"] = pd.to_datetime(df["date"]).dt.date
 
-    # Delete existing data for the tickers in the input dataframe to ensure idempotency
-    tickers = list(df["ticker"].unique())
-    if len(tickers) == 1:
-        conn.execute("DELETE FROM daily_prices WHERE ticker = ?", [tickers[0]])
-    elif len(tickers) > 1:
-        tickers_str = ", ".join(f"'{t}'" for t in tickers)
-        conn.execute(f"DELETE FROM daily_prices WHERE ticker IN ({tickers_str})")
-
     schema_cols = [
         row[0]
         for row in conn.execute("DESCRIBE daily_prices").fetchall()
     ]
     df_cols = [c for c in schema_cols if c in df.columns]
     cols_sql = ", ".join(df_cols)
-    conn.execute(f"INSERT INTO daily_prices ({cols_sql}) SELECT {cols_sql} FROM df")
+    # Use INSERT OR REPLACE on PRIMARY KEY (ticker, date) so short-window
+    # benchmark/holding refreshes never wipe older stored price history.
+    conn.execute(f"INSERT OR REPLACE INTO daily_prices ({cols_sql}) SELECT {cols_sql} FROM df")
     conn.commit()
 
 
@@ -877,8 +915,9 @@ def upsert_technical_metrics(
     ]
     df_cols = [c for c in schema_cols if c in df.columns]
     cols_sql = ", ".join(df_cols)
-    conn.execute("DELETE FROM technical_metrics WHERE as_of_date = ?", [as_of_date])
-    conn.execute(f"INSERT INTO technical_metrics ({cols_sql}) SELECT {cols_sql} FROM df")
+    # Use INSERT OR REPLACE so leg-scoped runs (arf-daily-asia / arf-daily-us)
+    # on the same UTC date never wipe each other's rows.
+    conn.execute(f"INSERT OR REPLACE INTO technical_metrics ({cols_sql}) SELECT {cols_sql} FROM df")
     conn.commit()
 
 
@@ -2094,6 +2133,86 @@ def query_diligence_assessments(
         ).fetchdf()
     except duckdb.CatalogException:
         return pd.DataFrame(columns=_DILIGENCE_ASSESSMENT_COLUMNS)
+
+
+def upsert_portfolio_mtm_history(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    summary: dict,
+    positions_df: pd.DataFrame,
+    as_of_date: date,
+    benchmark: str | None = None,
+    benchmark_close: float | None = None,
+    fx_rates: dict[str, float] | None = None,
+) -> None:
+    """Append or replace one daily operational portfolio MTM snapshot row."""
+    positions_records = (
+        positions_df.to_dict(orient="records")
+        if positions_df is not None and not positions_df.empty
+        else []
+    )
+    recorded_at = datetime.now(UTC).replace(tzinfo=None)
+    conn.execute(
+        f"""
+        INSERT OR REPLACE INTO portfolio_mtm_history (
+            {", ".join(_PORTFOLIO_MTM_HISTORY_COLUMNS)}
+        ) VALUES ({", ".join(["?"] * len(_PORTFOLIO_MTM_HISTORY_COLUMNS))})
+        """,
+        [
+            str(summary["portfolio_id"]),
+            as_of_date,
+            summary.get("leg"),
+            str(summary["currency"]),
+            summary.get("initial_capital"),
+            summary.get("cash_reserve"),
+            summary.get("cost_invested"),
+            summary.get("market_value"),
+            float(summary["nav"]),
+            summary.get("unrealized_pnl"),
+            summary.get("total_return_pct"),
+            summary.get("invested_pct"),
+            benchmark,
+            benchmark_close,
+            json.dumps(fx_rates or {}, default=str, sort_keys=True),
+            json.dumps(positions_records, default=str),
+            recorded_at,
+        ],
+    )
+    conn.commit()
+
+
+def query_portfolio_mtm_history(
+    conn: duckdb.DuckDBPyConnection,
+    portfolio_id: str | None = None,
+    *,
+    end_date: date | None = None,
+) -> pd.DataFrame:
+    """Return daily operational MTM history ordered by date ascending.
+
+    When *end_date* is provided, rows after *end_date* are excluded to preserve
+    point-in-time alignment. Returns an empty DataFrame with the canonical
+    schema if the table is absent.
+    """
+    clauses: list[str] = []
+    params: list[object] = []
+    if portfolio_id is not None and portfolio_id.strip():
+        clauses.append("portfolio_id = ?")
+        params.append(portfolio_id.strip())
+    if end_date is not None:
+        clauses.append("as_of_date <= ?")
+        params.append(end_date)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    try:
+        return conn.execute(
+            f"""
+            SELECT * FROM portfolio_mtm_history
+            {where}
+            ORDER BY as_of_date ASC, portfolio_id ASC
+            """,
+            params,
+        ).fetchdf()
+    except duckdb.CatalogException:
+        return pd.DataFrame(columns=list(_PORTFOLIO_MTM_HISTORY_COLUMNS))
 
 
 

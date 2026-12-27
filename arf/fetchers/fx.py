@@ -60,8 +60,33 @@ def _yf_rate(symbol: str) -> float | None:
     try:
         return _yf_rate_once(symbol)
     except Exception:
-        log.warning("FX fetch failed for %s — using fallback constant", symbol, exc_info=True)
+        log.warning("FX fetch failed for %s — rate unavailable", symbol, exc_info=True)
         return None
+
+
+def fetch_observed_fx_rates() -> dict[str, float]:
+    """Return only live-observed USD→local FX rates (no static fallbacks).
+
+    ``"USD": 1.0`` is always included as the identity rate. Other currencies
+    are included only when yfinance returns a valid positive quote, so MTM
+    evaluators can hold cross-currency positions at ``entry_fx`` instead of
+    fabricating FX P&L from fallback constants.
+    """
+    pairs = {
+        "CNY": "USDCNY=X",
+        "HKD": "USDHKD=X",
+        "TWD": "USDTWD=X",
+        "EUR": "USDEUR=X",
+        "CHF": "USDCHF=X",
+        "DKK": "USDDKK=X",
+        "GBP": "USDGBP=X",
+    }
+    rates: dict[str, float] = {"USD": 1.0}
+    for ccy, symbol in pairs.items():
+        val = _yf_rate(symbol)
+        if val is not None and val > 0:
+            rates[ccy] = val
+    return rates
 
 
 def fetch_fx_rates() -> dict[str, float]:

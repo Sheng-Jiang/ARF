@@ -840,41 +840,54 @@ def run_pipeline(
             tickers_total=len(stocks), tickers_ok=ok, tickers_failed=failed,
         )
         conn.close()
-
-        if storage.is_gcs_mode():
-            storage.upload_db(db_path)
-            storage.upload_artifact(parquet_path, f"snapshots/arf_{as_of}.parquet")
-            md_path = report_dir / f"arf_{as_of}.md"
-            if md_path.exists():
-                storage.upload_artifact(md_path, f"reports/arf_{as_of}.md")
-            thermo_html = report_dir / "thermometer.html"
-            if thermo_html.exists():
-                storage.upload_artifact(thermo_html, "reports/thermometer.html")
-            if delta_path is not None and delta_path.exists():
-                storage.upload_artifact(delta_path, f"reports/weekly_delta_{as_of}.md")
-                storage.upload_artifact(delta_path, "reports/latest_weekly_delta.md")
-            if packet_path is not None and packet_path.exists():
-                storage.upload_artifact(packet_path, f"reports/cio_packet_{as_of}.md")
-                storage.upload_artifact(packet_path, "reports/latest_cio_packet.md")
-            console.print("Synced artifacts to GCS")
-
-        _print_health_summary(df, as_of)
-        return df
     except Exception as exc:
         log.exception("Pipeline failed")
-        finish_run(
-            conn, run_id=run_id, status="error",
-            tickers_total=0, tickers_ok=0, tickers_failed=0,
-            error_message=str(exc),
-        )
-        conn.close()
+        try:
+            finish_run(
+                conn, run_id=run_id, status="error",
+                tickers_total=0, tickers_ok=0, tickers_failed=0,
+                error_message=str(exc),
+            )
+        finally:
+            conn.close()
         if storage.is_gcs_mode():
             # Persist the run-failure record so the webapp can show it.
             try:
                 storage.upload_db(db_path)
+            except storage.GCSGenerationConflictError:
+                log.warning("Skipping failure-record DB upload due to GCS generation conflict")
             except Exception:
                 log.exception("Failed to upload DB after pipeline failure")
         raise
+
+    # Upload outside the DB try/except so upload errors (including 412 conflicts)
+    # are never caught by finish_run() against an already-closed connection.
+    if storage.is_gcs_mode():
+        try:
+            storage.upload_db(db_path)
+        except storage.GCSGenerationConflictError:
+            log.error(
+                "GCS generation conflict uploading arf.db after full pipeline (%s) — aborting without overwrite",
+                as_of,
+            )
+            raise
+        storage.upload_artifact(parquet_path, f"snapshots/arf_{as_of}.parquet")
+        md_path = report_dir / f"arf_{as_of}.md"
+        if md_path.exists():
+            storage.upload_artifact(md_path, f"reports/arf_{as_of}.md")
+        thermo_html = report_dir / "thermometer.html"
+        if thermo_html.exists():
+            storage.upload_artifact(thermo_html, "reports/thermometer.html")
+        if delta_path is not None and delta_path.exists():
+            storage.upload_artifact(delta_path, f"reports/weekly_delta_{as_of}.md")
+            storage.upload_artifact(delta_path, "reports/latest_weekly_delta.md")
+        if packet_path is not None and packet_path.exists():
+            storage.upload_artifact(packet_path, f"reports/cio_packet_{as_of}.md")
+            storage.upload_artifact(packet_path, "reports/latest_cio_packet.md")
+        console.print("Synced artifacts to GCS")
+
+    _print_health_summary(df, as_of)
+    return df
 
 
 def _print_health_summary(df: pd.DataFrame, as_of: date) -> None:
@@ -921,6 +934,235 @@ def _print_health_summary(df: pd.DataFrame, as_of: date) -> None:
         )
 
 
+def _latest_daily_close(conn, ticker: str, as_of: date) -> tuple[date, float] | None:
+    row = conn.execute(
+        """
+        SELECT date, close FROM daily_prices
+        WHERE UPPER(ticker) = ? AND date <= ? AND close IS NOT NULL AND close > 0
+        ORDER BY date DESC LIMIT 1
+        """,
+        [ticker.strip().upper(), as_of],
+    ).fetchone()
+    if row is None:
+        return None
+    raw_d, raw_c = row
+    dt = raw_d.date() if isinstance(raw_d, datetime) else raw_d
+    return dt, float(raw_c)
+
+
+def run_daily_mtm(
+    as_of: date,
+    data_dir: Path = Path("data"),
+    universe_path: Path = Path("config/universe.yaml"),
+    book_path: Path | None = None,
+    trigger_source: str = "manual",
+    leg: str | None = None,
+) -> dict[str, dict]:
+    """Run the fast daily post-close MTM, technical, Watchdog, and (US) press batch.
+
+    Deliberately does NOT write to ``snapshot_revisions``, does NOT call Gemini,
+    and does NOT emit weekly briefings — keeping the weekly valuation cadence
+    clean while updating live operational NAV history every trading day.
+    """
+    from datetime import timedelta
+
+    from arf.agent.cio_loop import evaluate_thesis_watchdog
+    from arf.cio_book import DEFAULT_CIO_BOOK_PATH, evaluate_portfolio_mtm, load_cio_book
+    from arf.db import query_latest, upsert_daily_prices, upsert_portfolio_mtm_history
+    from arf.fetchers.fx import fetch_observed_fx_rates
+    from arf.fetchers.prices import fetch_daily_prices_any
+
+    leg_label = leg or "all"
+    console.print(
+        f"[bold]ARF daily-mtm[/bold] — as of {as_of} [leg: {leg_label}] (trigger: {trigger_source})"
+    )
+
+    db_path = data_dir / "arf.db"
+    if storage.is_gcs_mode():
+        storage.download_db_if_present(db_path)
+
+    universe = load_universe(universe_path)
+    conn = init_db(db_path)
+    run_id = uuid.uuid4().hex
+    start_run(
+        conn,
+        run_id=run_id,
+        as_of_date=as_of,
+        trigger_source=f"{trigger_source}:daily-mtm:{leg_label}",
+    )
+
+    try:
+        latest_snap = query_latest(conn)
+        try:
+            observed_fx = fetch_observed_fx_rates()
+        except Exception as exc:
+            log.warning("Live FX fetch failed in daily-mtm (%s) — using USD=1.0 only", exc)
+            observed_fx = {"USD": 1.0}
+
+        tech_failed = False
+        try:
+            _run_technical_pipeline(conn, latest_snap, universe, as_of, leg=leg)
+        except Exception:
+            tech_failed = True
+            log.exception("Technical pipeline failed in daily-mtm — continuing")
+
+        resolved_book_path = book_path if book_path is not None else DEFAULT_CIO_BOOK_PATH
+        book = load_cio_book(resolved_book_path)
+        results: dict[str, dict] = {}
+        matching_held: list[str] = []
+        fresh_by_ticker: dict[str, bool] = {}
+
+        if book is not None:
+            bench_start = (as_of - timedelta(days=30)).isoformat()
+            bench_end = as_of.isoformat()
+            for portfolio in book.portfolios:
+                if leg is not None and portfolio.leg != leg:
+                    continue
+                try:
+                    bench_df = fetch_daily_prices_any(
+                        portfolio.benchmark, bench_start, bench_end, adjust="qfq"
+                    )
+                    if not bench_df.empty:
+                        upsert_daily_prices(conn, bench_df)
+                except Exception as exc:
+                    log.warning("Benchmark bar fetch failed for %s: %s", portfolio.benchmark, exc)
+
+                latest_prices: dict[str, tuple[date, float]] = {}
+                for holding in portfolio.holdings:
+                    tk = holding.ticker.strip().upper()
+                    matching_held.append(tk)
+                    hit = _latest_daily_close(conn, tk, as_of)
+                    # Explicitly fetch holdings absent from universe.yaml (or stale vs as_of)
+                    # so off-universe book names never freeze silently at cost/snapshot price.
+                    if hit is None or hit[0] < as_of:
+                        try:
+                            h_df = fetch_daily_prices_any(tk, bench_start, bench_end, adjust="qfq")
+                            if not h_df.empty:
+                                upsert_daily_prices(conn, h_df)
+                                hit = _latest_daily_close(conn, tk, as_of)
+                        except Exception as exc:
+                            log.warning("Explicit bar fetch failed for holding %s: %s", tk, exc)
+                    if hit is None:
+                        log.warning("No daily close <= %s found for holding %s", as_of, tk)
+                        fresh_by_ticker[tk] = False
+                    else:
+                        latest_prices[tk] = hit
+                        fresh_by_ticker[tk] = hit[0] == as_of
+
+                bench_hit = _latest_daily_close(conn, portfolio.benchmark, as_of)
+                bench_close = bench_hit[1] if bench_hit is not None else None
+
+                # Guard against stamping stale closes under a market-holiday date.
+                has_fresh_bar = any(d == as_of for d, _ in latest_prices.values()) or (
+                    bench_hit is not None and bench_hit[0] == as_of
+                )
+                if not has_fresh_bar:
+                    log.info(
+                        "Skipping portfolio_mtm_history write for %s on %s: "
+                        "no bar dated %s (market holiday or fetch outage)",
+                        portfolio.id,
+                        as_of,
+                        as_of,
+                    )
+                    continue
+
+                mtm = evaluate_portfolio_mtm(
+                    portfolio,
+                    latest_snap,
+                    latest_prices=latest_prices,
+                    fx_rates=observed_fx,
+                    as_of=as_of,
+                )
+                upsert_portfolio_mtm_history(
+                    conn,
+                    summary=mtm["summary"],
+                    positions_df=mtm["positions"],
+                    as_of_date=as_of,
+                    benchmark=portfolio.benchmark,
+                    benchmark_close=bench_close,
+                    fx_rates=observed_fx,
+                )
+                results[portfolio.id] = mtm
+                console.print(
+                    f"Recorded MTM for {portfolio.id}: "
+                    f"{mtm['summary']['currency_symbol']}{mtm['summary']['nav']:,.2f} "
+                    f"({mtm['summary']['total_return_pct']:+.2%})"
+                )
+
+        if matching_held:
+            try:
+                alerts = evaluate_thesis_watchdog(
+                    conn,
+                    as_of=as_of,
+                    held_tickers=list(dict.fromkeys(matching_held)),
+                    snap_df=latest_snap,
+                    book_path=resolved_book_path,
+                )
+                if alerts:
+                    log.warning("Daily Watchdog triggered %d alert(s) for %s", len(alerts), leg_label)
+            except Exception:
+                log.exception("Daily Watchdog audit failed — continuing")
+
+        if leg in (None, "US"):
+            try:
+                from arf.news.sync import sync_financial_press
+
+                console.print("Syncing WSJ & NYT financial press intelligence…")
+                news_count = sync_financial_press(conn=conn, max_items_per_feed=25, as_of=as_of)
+                console.print(f"Synced {news_count} relevant financial press articles")
+            except Exception:
+                log.exception("Financial press sync failed in daily-mtm — continuing")
+
+        unique_holdings = list(dict.fromkeys(matching_held))
+        total_holdings = len(unique_holdings)
+        fresh_ok = sum(1 for tk in unique_holdings if fresh_by_ticker.get(tk, False))
+        stale_or_missing = total_holdings - fresh_ok
+        run_status = "partial" if (tech_failed or stale_or_missing > 0) else "success"
+        finish_run(
+            conn,
+            run_id=run_id,
+            status=run_status,
+            tickers_total=total_holdings,
+            tickers_ok=fresh_ok,
+            tickers_failed=stale_or_missing,
+        )
+        conn.close()
+    except Exception as exc:
+        log.exception("Daily MTM run failed")
+        try:
+            finish_run(
+                conn,
+                run_id=run_id,
+                status="error",
+                tickers_total=0,
+                tickers_ok=0,
+                tickers_failed=0,
+                error_message=str(exc),
+            )
+        finally:
+            conn.close()
+        if storage.is_gcs_mode():
+            try:
+                storage.upload_db(db_path)
+            except storage.GCSGenerationConflictError:
+                log.warning("Skipping failure-record DB upload due to GCS generation conflict")
+            except Exception:
+                log.exception("Failed to upload DB after daily-mtm failure")
+        raise
+
+    # Upload outside the DB try/except so upload errors never hit the closed conn.
+    if storage.is_gcs_mode():
+        try:
+            storage.upload_db(db_path)
+        except storage.GCSGenerationConflictError:
+            log.error(
+                "GCS generation conflict uploading arf.db after daily-mtm (%s) — aborting without overwrite",
+                leg_label,
+            )
+            raise
+    return results
+
+
 def main() -> None:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Run the ARF pipeline")
@@ -932,6 +1174,8 @@ def main() -> None:
     parser.add_argument("--universe", type=Path, default=Path("config/universe.yaml"))
     parser.add_argument("--leg", choices=["US", "China"], default=None,
                         help="Filter pipeline to a specific leg (US or China).")
+    parser.add_argument("--mode", choices=["full", "daily-mtm"], default="full",
+                        help="Pipeline mode: full weekly valuation or fast daily-mtm post-close update.")
     parser.add_argument("--trigger-source", default=os.getenv("TRIGGER_SOURCE", "manual"),
                         help="Tag for the run record: manual|scheduler|webapp|lighthouse")
     parser.add_argument("--lang", choices=["en", "zh"], default=None,
@@ -943,6 +1187,16 @@ def main() -> None:
     if as_of is None:
         env_date = os.getenv("AS_OF")
         as_of = date.fromisoformat(env_date) if env_date else date.today()
+
+    if args.mode == "daily-mtm":
+        run_daily_mtm(
+            as_of=as_of,
+            data_dir=args.data_dir,
+            universe_path=args.universe,
+            trigger_source=args.trigger_source,
+            leg=args.leg,
+        )
+        return
 
     run_pipeline(
         as_of=as_of,

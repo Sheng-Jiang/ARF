@@ -25,6 +25,25 @@ log = logging.getLogger(__name__)
 
 DEFAULT_GCS_ENDPOINT = "https://storage.googleapis.com"
 
+# Last known GCS object generation per resolved local path. Used as an
+# optimistic-concurrency guard on native SDK uploads so concurrent jobs
+# (daily Asia/US MTM vs. weekly full run) cannot silently clobber each other.
+_DOWNLOADED_GENERATIONS: dict[Path, int] = {}
+
+
+class GCSGenerationConflictError(RuntimeError):
+    """Raised when GCS arf.db changed between download and upload (HTTP 412)."""
+
+
+def get_downloaded_generation(local_path: Path) -> int | None:
+    """Return the recorded GCS generation for *local_path*, or ``None``."""
+    return _DOWNLOADED_GENERATIONS.get(local_path.resolve())
+
+
+def reset_downloaded_generations() -> None:
+    """Clear recorded GCS object generations (used by tests)."""
+    _DOWNLOADED_GENERATIONS.clear()
+
 
 def is_gcs_mode() -> bool:
     return (
@@ -83,6 +102,18 @@ def _hmac_headers(
     return headers
 
 
+def _parse_generation_header(headers: object) -> int | None:
+    if headers is None or not hasattr(headers, "get"):
+        return None
+    raw = headers.get("x-goog-generation")
+    if isinstance(raw, (str, bytes)):
+        try:
+            return int(raw)
+        except ValueError:
+            return None
+    return None
+
+
 @retry(
     stop=stop_after_attempt(3),
     wait=wait_exponential(multiplier=1, min=1, max=8),
@@ -93,11 +124,13 @@ def _hmac_download_file(bucket: str, object_name: str, local_path: Path) -> bool
     endpoint = os.getenv("GCS_ENDPOINT", DEFAULT_GCS_ENDPOINT).rstrip("/")
     clean_name = object_name.lstrip("/")
     url = f"{endpoint}/{bucket}/{clean_name}"
+    key = local_path.resolve()
 
     head_headers = _hmac_headers("HEAD", bucket, clean_name)
     with requests.head(url, headers=head_headers, timeout=10) as head_resp:
         if head_resp.status_code == 404:
-            log.info("No existing %s in GCS — starting fresh", object_name)
+            _DOWNLOADED_GENERATIONS[key] = 0
+            log.info("No existing %s in GCS — starting fresh (expected gen 0)", object_name)
             return False
         if head_resp.status_code in (401, 403):
             # Never fall through to "start fresh" on an auth failure: the run
@@ -111,15 +144,18 @@ def _hmac_download_file(bucket: str, object_name: str, local_path: Path) -> bool
             raise requests.RequestException(
                 f"Unexpected GCS HEAD status {head_resp.status_code} for {url}"
             )
+        head_gen = _parse_generation_header(getattr(head_resp, "headers", None))
 
     # Stream to a sibling temp file and swap atomically, so a dropped transfer
     # cannot leave a truncated DuckDB in place of the previous good copy.
     local_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = local_path.with_name(local_path.name + ".part")
+    get_gen: int | None = None
     try:
         get_headers = _hmac_headers("GET", bucket, clean_name)
         with requests.get(url, headers=get_headers, stream=True, timeout=60) as resp:
             resp.raise_for_status()
+            get_gen = _parse_generation_header(getattr(resp, "headers", None))
             with open(tmp_path, "wb") as f:
                 for chunk in resp.iter_content(chunk_size=65536):
                     if chunk:
@@ -127,7 +163,19 @@ def _hmac_download_file(bucket: str, object_name: str, local_path: Path) -> bool
         os.replace(tmp_path, local_path)
     finally:
         tmp_path.unlink(missing_ok=True)
-    log.info("Downloaded gs://%s/%s -> %s (via HMAC)", bucket, clean_name, local_path)
+
+    resolved_gen = get_gen if get_gen is not None else head_gen
+    if resolved_gen is not None:
+        _DOWNLOADED_GENERATIONS[key] = resolved_gen
+    else:
+        _DOWNLOADED_GENERATIONS.pop(key, None)
+    log.info(
+        "Downloaded gs://%s/%s (gen=%s) -> %s (via HMAC)",
+        bucket,
+        clean_name,
+        _DOWNLOADED_GENERATIONS.get(key),
+        local_path,
+    )
     return True
 
 
@@ -137,7 +185,13 @@ def _hmac_download_file(bucket: str, object_name: str, local_path: Path) -> bool
     retry=retry_if_exception_type(requests.RequestException),
     reraise=True,
 )
-def _hmac_upload_file(local_path: Path, bucket: str, object_name: str) -> None:
+def _hmac_upload_file(
+    local_path: Path,
+    bucket: str,
+    object_name: str,
+    *,
+    if_generation_match: int | None = None,
+) -> int | None:
     endpoint = os.getenv("GCS_ENDPOINT", DEFAULT_GCS_ENDPOINT).rstrip("/")
     clean_name = object_name.lstrip("/")
     url = f"{endpoint}/{bucket}/{clean_name}"
@@ -146,10 +200,25 @@ def _hmac_upload_file(local_path: Path, bucket: str, object_name: str) -> None:
     content_type = content_type or "application/octet-stream"
 
     headers = _hmac_headers("PUT", bucket, clean_name, content_type=content_type)
+    if if_generation_match is not None:
+        headers["x-goog-if-generation-match"] = str(if_generation_match)
     with open(local_path, "rb") as f:
         resp = requests.put(url, data=f, headers=headers, timeout=120)
+    if resp.status_code == 412:
+        raise GCSGenerationConflictError(
+            f"gs://{bucket}/{clean_name} changed since generation {if_generation_match}; "
+            "refusing to overwrite"
+        )
     resp.raise_for_status()
-    log.info("Uploaded %s -> gs://%s/%s (via HMAC)", local_path, bucket, clean_name)
+    new_gen = _parse_generation_header(getattr(resp, "headers", None))
+    log.info(
+        "Uploaded %s -> gs://%s/%s (gen=%s, via HMAC)",
+        local_path,
+        bucket,
+        clean_name,
+        new_gen,
+    )
+    return new_gen
 
 
 def _bucket():
@@ -168,29 +237,99 @@ def download_db_if_present(local_path: Path) -> bool:
     if _get_hmac_credentials():
         return _hmac_download_file(bucket_name, object_name, local_path)
 
+    key = local_path.resolve()
     blob = _bucket().blob(object_name)
     if not blob.exists():
-        log.info("No existing %s in GCS — starting fresh", object_name)
+        _DOWNLOADED_GENERATIONS[key] = 0
+        log.info("No existing %s in GCS — starting fresh (expected gen 0)", object_name)
         return False
+
+    blob.reload()
+    if getattr(blob, "generation", None) is not None:
+        _DOWNLOADED_GENERATIONS[key] = int(blob.generation)
+    else:
+        _DOWNLOADED_GENERATIONS.pop(key, None)
+
     local_path.parent.mkdir(parents=True, exist_ok=True)
-    blob.download_to_filename(str(local_path))
-    log.info("Downloaded gs://%s/%s -> %s", blob.bucket.name, object_name, local_path)
+    tmp_path = local_path.with_name(local_path.name + ".part")
+    try:
+        blob.download_to_filename(str(tmp_path))
+        os.replace(tmp_path, local_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    log.info(
+        "Downloaded gs://%s/%s (gen=%s) -> %s",
+        blob.bucket.name,
+        object_name,
+        _DOWNLOADED_GENERATIONS.get(key),
+        local_path,
+    )
     return True
 
 
-def upload_db(local_path: Path) -> None:
+def _is_precondition_failed(exc: Exception) -> bool:
+    return (
+        exc.__class__.__name__ == "PreconditionFailed"
+        or getattr(exc, "code", None) == 412
+    )
+
+
+def upload_db(
+    local_path: Path,
+    *,
+    expected_generation: int | None = None,
+    require_generation_match: bool = True,
+) -> None:
     if not is_gcs_mode():
         return
     object_name = os.getenv("GCS_DB_OBJECT", "arf.db")
     bucket_name = _get_bucket_name()
 
-    if _get_hmac_credentials():
-        _hmac_upload_file(local_path, bucket_name, object_name)
-        return
+    key = local_path.resolve()
+    gen = (
+        expected_generation
+        if expected_generation is not None
+        else _DOWNLOADED_GENERATIONS.get(key)
+    )
 
+    if _get_hmac_credentials():
+        new_gen = _hmac_upload_file(
+            local_path,
+            bucket_name,
+            object_name,
+            if_generation_match=gen if (require_generation_match and gen is not None) else None,
+        )
+        if new_gen is not None:
+            _DOWNLOADED_GENERATIONS[key] = new_gen
+        return
     blob = _bucket().blob(object_name)
-    blob.upload_from_filename(str(local_path))
-    log.info("Uploaded %s -> gs://%s/%s", local_path, blob.bucket.name, object_name)
+    try:
+        if require_generation_match and gen is not None:
+            blob.upload_from_filename(str(local_path), if_generation_match=gen)
+        else:
+            blob.upload_from_filename(str(local_path))
+    except Exception as exc:
+        if require_generation_match and gen is not None and _is_precondition_failed(exc):
+            raise GCSGenerationConflictError(
+                f"gs://{bucket_name}/{object_name} changed since generation {gen}; "
+                "refusing to overwrite"
+            ) from exc
+        raise
+
+    if getattr(blob, "generation", None) is None:
+        try:
+            blob.reload()
+        except Exception:  # noqa: BLE001 — non-fatal refresh after upload
+            log.debug("Could not reload blob generation after upload for %s", object_name)
+    if getattr(blob, "generation", None) is not None:
+        _DOWNLOADED_GENERATIONS[key] = int(blob.generation)
+    log.info(
+        "Uploaded %s -> gs://%s/%s (gen=%s)",
+        local_path,
+        blob.bucket.name,
+        object_name,
+        _DOWNLOADED_GENERATIONS.get(key),
+    )
 
 
 def upload_artifact(local_path: Path, object_name: str) -> None:

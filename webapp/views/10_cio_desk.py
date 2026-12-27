@@ -1221,6 +1221,53 @@ with tab_book:
                     ],
                 })
                 st.dataframe(_disp, use_container_width=True, hide_index=True)
+
+            _mtm_hist = data.load_portfolio_mtm_history(
+                active_portfolio.id, end_date=as_of
+            )
+            if len(_mtm_hist) >= 2:
+                _hist = _mtm_hist.sort_values("as_of_date").copy()
+                _hist["date"] = pd.to_datetime(_hist["as_of_date"])
+                _nav_base = float(_hist["nav"].iloc[0])
+                _chart_series: dict[str, object] = {
+                    "Date": _hist["date"],
+                    tr("实盘组合净值 (Base=100)", "Live Portfolio NAV (Base=100)"): (
+                        (_hist["nav"].astype(float) / _nav_base) * 100.0
+                        if _nav_base > 0
+                        else _hist["nav"].astype(float)
+                    ),
+                }
+                if "benchmark_close" in _hist.columns:
+                    # Anchor benchmark rebase strictly to row 0 so both curves share the same base date.
+                    _first_b = _hist["benchmark_close"].iloc[0]
+                    if pd.notna(_first_b) and float(_first_b) > 0:
+                        _b_base = float(_first_b)
+                        _chart_series[
+                            f"{active_portfolio.benchmark} (Base=100)"
+                        ] = (_hist["benchmark_close"].astype(float) / _b_base) * 100.0
+                _hist_df = pd.DataFrame(_chart_series).melt(
+                    id_vars="Date", var_name="Series", value_name="Index"
+                )
+                _fig_mtm = px.line(
+                    _hist_df,
+                    x="Date",
+                    y="Index",
+                    color="Series",
+                    title=tr(
+                        f"📈 实盘组合净值走势 (vs. {active_portfolio.benchmark})",
+                        f"📈 Live Operational NAV Curve (vs. {active_portfolio.benchmark})",
+                    ),
+                )
+                _fig_mtm.update_layout(height=300, margin=dict(l=10, r=10, t=40, b=10))
+                st.plotly_chart(_fig_mtm, use_container_width=True)
+            else:
+                st.caption(
+                    tr(
+                        "实盘净值曲线将在每个亚盘（16:45 CST）及美盘（06:30 CST）收盘任务运行后自动累积。",
+                        "Live operational NAV curve accumulates automatically after each Asia (16:45 CST) "
+                        "and US (06:30 CST) post-close daily-mtm run.",
+                    )
+                )
         st.divider()
 
     st.subheader(tr("📚 量化回放模拟持仓与 5 层价值链分布 (arf.fund Simulation Book)", "📚 Quant Simulation Book & 5-Layer Value Chain Distribution (arf.fund)"))
