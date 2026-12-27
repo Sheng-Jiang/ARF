@@ -99,19 +99,23 @@ def render_markdown(df: pd.DataFrame, as_of: date) -> str:
     if use_cohort:
         us_core = us[us["cohort"] == "core"]
         us_new = us[us["cohort"] == "newcomer"]
+        us_hot = us[us["cohort"] == "hotspot"]
         china_core = china[china["cohort"] == "core"]
         china_new = china[china["cohort"] == "newcomer"]
+        china_hot = china[china["cohort"] == "hotspot"]
 
         d1_us = int((us_core["decile"] == 1).sum()) if len(us_core) else 0
         d1_china = int((china_core["decile"] == 1).sum()) if len(china_core) else 0
         froth_us = int((us_core["froth_flag"] == True).sum()) if len(us_core) else 0  # noqa: E712
         froth_china = int((china_core["froth_flag"] == True).sum()) if len(china_core) else 0  # noqa: E712
 
+        us_hot_sfx = f" + 热点 {len(us_hot)}" if len(us_hot) else ""
+        cn_hot_sfx = f" + 热点 {len(china_hot)}" if len(china_hot) else ""
         lines = [
             f"# AI Relevance Factor Report — {as_of}",
             "",
-            f"**As of:** {as_of}  |  **US core:** {len(us_core)} + 新秀 {len(us_new)}"
-            f"  |  **China core:** {len(china_core)} + 新秀 {len(china_new)}",
+            f"**As of:** {as_of}  |  **US core:** {len(us_core)} + 新秀 {len(us_new)}{us_hot_sfx}"
+            f"  |  **China core:** {len(china_core)} + 新秀 {len(china_new)}{cn_hot_sfx}",
             "",
             "## Bubble Thermometer Summary (核心榜)",
             "",
@@ -120,7 +124,7 @@ def render_markdown(df: pd.DataFrame, as_of: date) -> str:
             f"| US | {d1_us} | {froth_us} |",
             f"| China | {d1_china} | {froth_china} |",
             "",
-            "> ★ = froth flag (D1 + ROE < cost-of-equity + P/S > 25)；新秀独立排名、不占 D1–D10。",
+            "> ★ = froth flag (D1 + ROE < cost-of-equity + P/S > 25)；新秀与热点独立排名、不占 D1–D10。",
             "",
         ]
 
@@ -132,6 +136,10 @@ def render_markdown(df: pd.DataFrame, as_of: date) -> str:
             lines += ["## US Leg — 新秀榜", "", _newcomer_table(us_new), ""]
         if len(china_new):
             lines += ["## China Leg — 新秀榜", "", _newcomer_table(china_new), ""]
+        if len(us_hot):
+            lines += ["## US Leg — 市场热点 (Hotspots)", "", _newcomer_table(us_hot), ""]
+        if len(china_hot):
+            lines += ["## China Leg — 市场热点 (Hotspots)", "", _newcomer_table(china_hot), ""]
         if len(preipo):
             lines += ["## 新秀观察 (Pre-IPO)", "", _preipo_table(preipo), ""]
         return "\n".join(lines)

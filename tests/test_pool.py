@@ -280,3 +280,167 @@ class TestQuarterId:
         assert next_quarter_id(date(2026, 8, 9)) == "2026Q4"
         assert next_quarter_id(date(2026, 10, 1)) == "2027Q1"
         assert next_quarter_id(date(2026, 1, 5)) == "2026Q2"
+
+    def test_next_month_and_newcomer_expansion(self):
+        from arf.pool import build_rotation_plan, next_month_id
+
+        assert next_month_id(date(2026, 12, 27)) == "2027-01"
+        assert next_month_id(date(2027, 1, 5)) == "2027-02"
+
+        inactive = pd.DataFrame([
+            {"ticker": "CSCO", "leg": "US", "cohort": "core", "inactivity_score": 80},
+            {"ticker": "CRWV", "leg": "US", "cohort": "newcomer", "inactivity_score": 70},
+        ])
+        entrants = pd.DataFrame([
+            {"ticker": "GEV", "leg": "US", "cohort": "core", "entrant_score": 90},
+            {"ticker": "ANT", "leg": "US", "cohort": "newcomer", "entrant_score": 99},
+            {"ticker": "SPCX", "leg": "US", "cohort": "newcomer", "entrant_score": 95},
+        ])
+        plan = build_rotation_plan(inactive, entrants, allow_newcomer_expansion=True)
+        # Core swaps 1:1, while newcomers expand directly without evicting CRWV.
+        assert plan["US"]["out"] == ["CSCO"]
+        assert plan["US"]["in"] == ["GEV", "ANT", "SPCX"]
+
+    def test_rotate_pool_persists_dynamic_without_touching_yaml(self, tmp_path):
+        from arf.db import init_db, query_universe_dynamic
+        from arf.pool import rotate_pool
+
+        yaml_path = tmp_path / "universe.yaml"
+        original = (
+            "- ticker: KEEP1\n  name: Keep One\n  leg: US\n  cohort: core\n"
+            "  pool: '2027-01'\n  pure_play_pct: 50\n"
+            "- ticker: NEWIPO\n  name: New IPO\n  leg: US\n  cohort: watch\n"
+            "  pool: null\n  listed_at: '2026-12-01'\n  pure_play_pct: 90\n"
+        )
+        yaml_path.write_text(original, encoding="utf-8")
+        conn = init_db(tmp_path / "rot.db")
+        try:
+            summary = rotate_pool(
+                conn,
+                universe_path=yaml_path,
+                as_of=date(2026, 12, 27),
+                report_dir=tmp_path / "reports",
+                persist_yaml=False,
+                persist_dynamic=True,
+            )
+            assert summary["pool"] == "2027-01"
+            assert summary["swapped_in"] == 1
+            assert yaml_path.read_text(encoding="utf-8") == original
+            dyn = query_universe_dynamic(conn)
+            assert "NEWIPO" in set(dyn["ticker"])
+            assert dyn.set_index("ticker").loc["NEWIPO", "cohort"] == "newcomer"
+        finally:
+            conn.close()
+
+    def test_newcomer_expansion_respects_total_leg_cap(self):
+        from arf.pool import MAX_NEWCOMERS_PER_LEG, build_rotation_plan
+
+        # Already at MAX_NEWCOMERS_PER_LEG with 2 inactive: only 2 1:1 swaps allowed, 0 expansion.
+        inactive = pd.DataFrame([
+            {"ticker": "N1", "leg": "US", "cohort": "newcomer", "inactivity_score": 90},
+            {"ticker": "N2", "leg": "US", "cohort": "newcomer", "inactivity_score": 80},
+        ])
+        entrants = pd.DataFrame([
+            {"ticker": f"E{i}", "leg": "US", "cohort": "newcomer", "entrant_score": 99 - i}
+            for i in range(5)
+        ])
+        plan = build_rotation_plan(
+            inactive,
+            entrants,
+            allow_newcomer_expansion=True,
+            current_newcomers_by_leg={"US": MAX_NEWCOMERS_PER_LEG},
+        )
+        assert len(plan["US"]["out"]) == len(plan["US"]["in"]) == 2
+
+    def test_rotate_pool_restamps_retained_and_persists_dynamic_only_entrants(self, tmp_path):
+        from arf.config import load_universe
+        from arf.db import (
+            init_db,
+            query_pool_membership,
+            query_universe_dynamic,
+            upsert_universe_dynamic,
+        )
+        from arf.pool import rotate_pool
+        from arf.run import _archive_active_pools
+
+        yaml_path = tmp_path / "universe.yaml"
+        yaml_path.write_text(
+            "- ticker: KEEP1\n  name: Keep One\n  leg: US\n  cohort: core\n"
+            "  pool: '2027-01'\n  pure_play_pct: 50\n",
+            encoding="utf-8",
+        )
+        conn = init_db(tmp_path / "rot2.db")
+        try:
+            # Seed a dynamic-only hotspot absent from universe.yaml
+            upsert_universe_dynamic(conn, [{
+                "ticker": "DYNHOT",
+                "name": "Dynamic Hot",
+                "leg": "US",
+                "cohort": "hotspot",
+                "pool": "2027-01",
+                "listed_at": date(2026, 12, 10),
+                "source": "market_hotspot",
+                "expires_at": date(2027, 2, 10),
+            }])
+            summary = rotate_pool(
+                conn,
+                universe_path=yaml_path,
+                as_of=date(2027, 1, 1),
+                new_pool_id="2027-02",
+                report_dir=tmp_path / "reports",
+                persist_yaml=False,
+                persist_dynamic=True,
+            )
+            assert summary["swapped_in"] == 1
+            dyn = query_universe_dynamic(conn).set_index("ticker")
+            assert dyn.loc["KEEP1", "pool"] == "2027-02"
+            assert dyn.loc["DYNHOT", "cohort"] == "newcomer"
+            assert dyn.loc["DYNHOT", "pool"] == "2027-02"
+
+            # Subsequent weekly _archive_active_pools preserves the full 2027-02 roster.
+            _archive_active_pools(conn, load_universe(yaml_path, conn=conn, as_of=date(2027, 1, 2)))
+            mem = query_pool_membership(conn, "2027-02")
+            assert set(mem["ticker"]) == {"KEEP1", "DYNHOT"}
+
+            report_text = (tmp_path / "reports" / "rotation_2027-02.md").read_text(encoding="utf-8")
+            assert "月度组合轮换报告" in report_text
+            assert "universe_dynamic" in report_text
+            assert "universe.yaml" not in report_text
+        finally:
+            conn.close()
+
+    def test_rotate_pool_persist_yaml_true_still_persists_dynamic_only_tickers(self, tmp_path):
+        from arf.db import init_db, query_universe_dynamic, upsert_universe_dynamic
+        from arf.pool import rotate_pool
+
+        yaml_path = tmp_path / "universe.yaml"
+        yaml_path.write_text(
+            "- ticker: KEEP1\n  name: Keep One\n  leg: US\n  cohort: core\n"
+            "  pool: '2027-01'\n  pure_play_pct: 50\n",
+            encoding="utf-8",
+        )
+        conn = init_db(tmp_path / "rot3.db")
+        try:
+            upsert_universe_dynamic(conn, [{
+                "ticker": "DYNHOT",
+                "name": "Dynamic Hot",
+                "leg": "US",
+                "cohort": "hotspot",
+                "pool": "2027-01",
+                "listed_at": date(2026, 12, 10),
+                "source": "market_hotspot",
+            }])
+            rotate_pool(
+                conn,
+                universe_path=yaml_path,
+                as_of=date(2027, 1, 1),
+                new_pool_id="2027-02",
+                report_dir=tmp_path / "reports",
+                persist_yaml=True,
+                persist_dynamic=True,
+            )
+            dyn = query_universe_dynamic(conn).set_index("ticker")
+            assert dyn.loc["DYNHOT", "cohort"] == "newcomer"
+            assert dyn.loc["DYNHOT", "pool"] == "2027-02"
+        finally:
+            conn.close()

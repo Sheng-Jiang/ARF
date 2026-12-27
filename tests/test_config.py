@@ -19,8 +19,8 @@ from scripts.build_pool_universe import (
 
 UNIVERSE_PATH = Path(__file__).parent.parent / "config" / "universe.yaml"
 
-# The active quarterly pool — keep in sync with scripts/build_pool_universe.py.
-ACTIVE_POOL = "2026Q3"
+# The active monthly pool — keep in sync with scripts/build_pool_universe.py.
+ACTIVE_POOL = "2027-01"
 
 
 @pytest.fixture(scope="module")
@@ -29,25 +29,25 @@ def universe() -> list[UniverseEntry]:
 
 
 def test_load_universe_returns_all_entries(universe):
-    assert len(universe) == 148
+    assert len(universe) == 154
     tickers = [e.ticker for e in universe]
     assert len(tickers) == len(set(tickers)), "Duplicate tickers in universe.yaml"
 
 
 def test_us_leg_count(universe):
-    # US leg holds 69 entries total (50 active pool + 4 rotation watch + 15 v2 thematic watch).
+    # US leg: 45 core + 8 newcomer (incl. ANT, SPCX, CBRS) + 4 rotation watch + 15 v2 watch.
     us = get_leg(universe, "US")
-    assert len(us) == 69
+    assert len(us) == 72
     us_pool = get_pool_entries(us, ACTIVE_POOL)
-    assert len(us_pool) == 50
+    assert len(us_pool) == 53
 
 
 def test_china_leg_count(universe):
-    # China leg holds 59 entries total (50 active pool + 4 rotation watch + 5 biopharma watch).
+    # China leg: 45 core + 11 newcomer (incl. CXMT/Unitree/Moore/MetaX/Enflame/Biren) + 4 rotation + 5 v2 watch.
     china = get_leg(universe, "China")
-    assert len(china) == 59
+    assert len(china) == 65
     china_pool = get_pool_entries(china, ACTIVE_POOL)
-    assert len(china_pool) == 50
+    assert len(china_pool) == 56
 
 
 def test_both_legs_have_rotation_candidates(universe):
@@ -64,16 +64,21 @@ def test_get_pool_entries_defaults_to_active_pool(universe):
     """The bare call must return the pool, not everything outside it."""
     assert get_pool_entries(universe) == get_pool_entries(universe, ACTIVE_POOL)
     assert all(e.pool == ACTIVE_POOL for e in get_pool_entries(universe))
-    assert len(get_pool_entries(universe)) == 100
+    assert len(get_pool_entries(universe)) == 109
 
 
-def test_pool_is_50_50_with_45_5_split(universe):
-    for leg_name in ("US", "China"):
-        pool = get_pool_entries(get_leg(universe, leg_name), ACTIVE_POOL)
-        core = [e for e in pool if e.cohort == "core"]
-        newcomers = [e for e in pool if e.cohort == "newcomer"]
-        assert len(core) == 45, f"{leg_name} core = {len(core)}, expected 45"
-        assert len(newcomers) == 5, f"{leg_name} newcomers = {len(newcomers)}, expected 5"
+def test_pool_has_45_core_and_expanded_mega_ipo_newcomers(universe):
+    us_pool = get_pool_entries(get_leg(universe, "US"), ACTIVE_POOL)
+    assert len([e for e in us_pool if e.cohort == "core"]) == 45
+    assert len([e for e in us_pool if e.cohort == "newcomer"]) == 8
+    us_tickers = {e.ticker for e in us_pool}
+    assert {"ANT", "SPCX", "CBRS"} <= us_tickers
+
+    cn_pool = get_pool_entries(get_leg(universe, "China"), ACTIVE_POOL)
+    assert len([e for e in cn_pool if e.cohort == "core"]) == 45
+    assert len([e for e in cn_pool if e.cohort == "newcomer"]) == 11
+    cn_tickers = {e.ticker for e in cn_pool}
+    assert {"688825.SH", "688836.SH", "688795.SH", "688802.SH", "688801.SH", "6082.HK"} <= cn_tickers
 
 
 def test_europe_adrs_moved_into_us_leg(universe):
@@ -86,18 +91,16 @@ def test_europe_adrs_moved_into_us_leg(universe):
 
 def test_watchlist_not_scored(universe):
     watch = [e for e in universe if e.cohort == "watch" and e.pool is None]
-    assert len(watch) == 48
+    assert len(watch) == 45
     assert all(e.pool is None for e in watch)
 
 
-def test_preipo_observation_tier_includes_new_names(universe):
+def test_preipo_observation_tier_graduated_public_ipos(universe):
     preipo = get_leg(universe, "Pre-IPO")
-    assert len(preipo) == 13
+    assert len(preipo) == 10
     tickers = {e.ticker for e in preipo}
-    assert {
-        "SPACEX", "CXMT", "UNITREE",
-        "COGNITION", "METHOD_SEC", "ISOMORPHIC", "INSILICO", "BLUENOTE",
-    } <= tickers
+    assert {"OPENAI", "DATABRICKS", "COGNITION", "METHOD_SEC", "ISOMORPHIC", "INSILICO", "BLUENOTE"} <= tickers
+    assert not ({"ANTHROPIC", "SPACEX", "CXMT", "UNITREE"} & tickers)
 
 
 def test_thematic_baskets_and_cross_tags(universe):
@@ -164,7 +167,7 @@ def test_extra_forbid_and_validation(tmp_path: Path):
 
 def test_newcomer_listed_dates_parse(universe):
     newcomers = [e for e in universe if e.cohort == "newcomer"]
-    assert len(newcomers) == 10
+    assert len(newcomers) == 19
     for e in newcomers:
         assert e.listed_at is not None, f"{e.ticker} missing listed_at"
         assert e.pool == ACTIVE_POOL
@@ -246,3 +249,73 @@ def test_all_entries_have_ticker_and_name(universe):
 def test_get_leg_unknown_returns_empty(universe):
     result = get_leg(universe, "NonExistent")
     assert result == []
+
+
+def test_load_universe_merges_dynamic_overlays_and_replaces_preipo(tmp_path: Path):
+    from datetime import date
+
+    from arf.db import init_db, upsert_universe_dynamic
+
+    conn = init_db(tmp_path / "dyn.db")
+    try:
+        upsert_universe_dynamic(conn, [
+            {
+                "ticker": "OAI",
+                "name": "OpenAI Inc.",
+                "leg": "US",
+                "layer": "L4",
+                "pure_play_pct": 100.0,
+                "primary_exchange": "NASDAQ",
+                "cohort": "newcomer",
+                "pool": "2027-01",
+                "listed_at": date(2027, 2, 1),
+                "replaces_ticker": "OPENAI",
+                "source": "ipo_graduation",
+                "rationale": "IPO graduated from Pre-IPO",
+                "expires_at": None,
+                "active": True,
+            },
+            {
+                "ticker": "300999.SZ",
+                "name": "HotAI",
+                "leg": "China",
+                "layer": "L2",
+                "pure_play_pct": 80.0,
+                "primary_exchange": "SZ",
+                "cohort": "hotspot",
+                "pool": "2027-01",
+                "source": "market_hotspot",
+                "rationale": "Surging turnover",
+                "expires_at": date(2027, 1, 10),
+                "active": True,
+            },
+        ])
+        merged = load_universe(UNIVERSE_PATH, conn=conn, as_of=date(2027, 1, 5))
+        tickers = {e.ticker: e for e in merged}
+        assert "OPENAI" not in tickers
+        assert "OAI" in tickers and tickers["OAI"].cohort == "newcomer"
+        assert "300999.SZ" in tickers and tickers["300999.SZ"].cohort == "hotspot"
+
+        # After hotspot expiry date, hotspot is filtered out while IPO graduation remains.
+        after = load_universe(UNIVERSE_PATH, conn=conn, as_of=date(2027, 2, 1))
+        after_tickers = {e.ticker for e in after}
+        assert "OAI" in after_tickers
+        assert "300999.SZ" not in after_tickers
+
+        # Defense-in-depth: replaces_ticker may NEVER remove a public core stock.
+        upsert_universe_dynamic(conn, [
+            {
+                "ticker": "FAKE",
+                "name": "Fake Co",
+                "leg": "US",
+                "cohort": "hotspot",
+                "pool": "2027-01",
+                "replaces_ticker": "NVDA",
+                "source": "market_hotspot",
+                "active": True,
+            }
+        ])
+        safe_merged = {e.ticker for e in load_universe(UNIVERSE_PATH, conn=conn, as_of=date(2027, 1, 5))}
+        assert "NVDA" in safe_merged
+    finally:
+        conn.close()

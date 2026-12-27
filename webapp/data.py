@@ -484,25 +484,19 @@ _MEMBERSHIP_COLUMNS = [
 
 
 def _config_pool_ids() -> list[str]:
-    """Pool ids assigned in universe.yaml (usually just the active quarter)."""
+    """Pool ids assigned in universe.yaml (+ dynamic DuckDB overlay)."""
     try:
         from arf.config import load_universe
-        return sorted({e.pool for e in load_universe(UNIVERSE_PATH) if e.pool})
+        return sorted({e.pool for e in load_universe(UNIVERSE_PATH, conn=_open_conn()) if e.pool})
     except Exception:  # noqa: BLE001 — a missing/unreadable config is not fatal
         return []
 
 
 def _config_pool_membership(pool_id: str) -> pd.DataFrame:
-    """Roster for ``pool_id`` read straight from universe.yaml.
-
-    pool_membership is only written by a full pipeline run, so a freshly
-    deployed DB has none — but universe.yaml already carries the roster, which
-    is what the page is actually asking for. Shape matches the table so the
-    caller cannot tell the difference.
-    """
+    """Roster for ``pool_id`` read from universe.yaml (+ dynamic DuckDB overlay)."""
     try:
         from arf.config import load_universe
-        universe = load_universe(UNIVERSE_PATH)
+        universe = load_universe(UNIVERSE_PATH, conn=_open_conn())
     except Exception:  # noqa: BLE001
         return pd.DataFrame(columns=_MEMBERSHIP_COLUMNS)
 
@@ -707,6 +701,16 @@ def load_ticker_news_signals(
     return load_news_signals(
         ticker=ticker, days=days, min_relevance=0.15, limit=limit, as_of=as_of
     )
+
+
+def load_universe_dynamic(as_of: date | None = None) -> pd.DataFrame:
+    """Load active auto-discovered IPO graduations and 3-market hotspots."""
+    from arf.db import query_universe_dynamic
+
+    try:
+        return query_universe_dynamic(_open_conn(), as_of=as_of, active_only=True)
+    except Exception:  # noqa: BLE001
+        return pd.DataFrame()
 
 
 def load_portfolio_mtm_history(

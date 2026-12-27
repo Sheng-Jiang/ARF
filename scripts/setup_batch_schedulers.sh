@@ -100,6 +100,12 @@ upsert_http_job \
     '{"overrides":{"containerOverrides":[{"args":["--mode","daily-mtm","--leg","US"]}]}}' \
     "Daily US post-close MTM, technicals, Watchdog, and WSJ/NYT press sync (Tue-Sat 06:30 CST)"
 
+upsert_http_job \
+    "arf-monthly-rotate" \
+    "0 2 1 * *" \
+    '{"overrides":{"containerOverrides":[{"args":["--mode","monthly-rotate"]}]}}' \
+    "Monthly pool rotation with expandable newcomer/hotspot lanes (1st of month 10:00 CST)"
+
 if [[ "${MOVE_WEEKLY_TO_SATURDAY}" -eq 1 ]]; then
     run_gcloud scheduler jobs update http "arf-weekly-run" \
         --project="${PROJECT_ID}" \

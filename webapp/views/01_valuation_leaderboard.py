@@ -94,7 +94,21 @@ def render_leg(leg: str) -> None:
     cfg = LEGS[leg]
     rows = snapshot[snapshot["leg"] == leg]
     if "cohort" in rows.columns:
-        rows = rows[rows["cohort"].fillna("core").isin(["core", "newcomer"])]
+        rows = rows[rows["cohort"].fillna("core").isin(["core", "newcomer", "hotspot"])]
+        cohort_filter = st.radio(
+            tr("队列筛选", "Cohort Filter"),
+            options=["all", "core", "newcomer", "hotspot"],
+            format_func=lambda c: {
+                "all": tr("全部 (核心+新股+热点)", "All (Core + IPO + Hotspot)"),
+                "core": tr("核心基准 (Core)", "Core Benchmark"),
+                "newcomer": tr("重磅新股 (Mega-IPOs)", "Newcomers / Mega-IPOs"),
+                "hotspot": tr("🔥 自动热点 (Hotspots)", "🔥 Auto Hotspots"),
+            }[c],
+            horizontal=True,
+            key=f"cohort_filter_{leg}",
+        )
+        if cohort_filter != "all":
+            rows = rows[rows["cohort"].fillna("core") == cohort_filter]
     if rows.empty:
         st.warning(
             tr(
@@ -190,11 +204,15 @@ def render_pool() -> None:
         .pivot(index="leg", columns="cohort", values="count")
         .fillna(0)
     )
-    for col in ("core", "newcomer"):
+    for col in ("core", "newcomer", "hotspot"):
         if col not in summary.columns:
             summary[col] = 0
-    summary_display = summary[["core", "newcomer"]].astype(int).rename(
-        columns={"core": tr("核心", "Core"), "newcomer": tr("新秀", "Newcomer")}
+    summary_display = summary[["core", "newcomer", "hotspot"]].astype(int).rename(
+        columns={
+            "core": tr("核心", "Core"),
+            "newcomer": tr("新秀", "Newcomer"),
+            "hotspot": tr("热点", "Hotspot"),
+        }
     )
     summary_display.index.name = tr("板块", "Leg")
     st.dataframe(summary_display, use_container_width=True)

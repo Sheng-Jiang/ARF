@@ -111,6 +111,7 @@ _GENERIC_NAME_TOKENS = {
     "platform", "platforms", "plc", "power", "research", "robotics",
     "semiconductor", "semiconductors", "serve", "services", "solutions",
     "super", "system", "systems", "tech", "technologies", "technology", "the",
+    "threads",
 }
 
 # Theme keywords are matched with an optional plural so "data centers",
@@ -205,7 +206,22 @@ class NewsClassifier:
             "constellation": ("CEG", "L3"),
             "vistra": ("VST", "L3"),
             "openai": ("OPENAI", "L4"),
-            "anthropic": ("ANTHROPIC", "L4"),
+            "anthropic": ("ANT", "L4"),
+            "spacex": ("SPCX", "L3"),
+            "xai": ("SPCX", "L3"),
+            "cerebras": ("CBRS", "L2"),
+            "cxmt": ("688825.SH", "L2"),
+            "长鑫存储": ("688825.SH", "L2"),
+            "unitree": ("688836.SH", "L5"),
+            "宇树": ("688836.SH", "L5"),
+            "moore threads": ("688795.SH", "L2"),
+            "摩尔线程": ("688795.SH", "L2"),
+            "metax": ("688802.SH", "L2"),
+            "沐曦": ("688802.SH", "L2"),
+            "enflame": ("688801.SH", "L2"),
+            "燧原": ("688801.SH", "L2"),
+            "biren": ("6082.HK", "L2"),
+            "壁仞": ("6082.HK", "L2"),
             "deepseek": ("DEEPSEEK", "L4"),
             "alibaba": ("BABA", "L3"),
             "aliyun": ("BABA", "L3"),
@@ -218,9 +234,10 @@ class NewsClassifier:
             "cohere": ("COHERE", "L4"),
         }
         self._ticker_map.update(custom_aliases)
-        # "now" is ServiceNow's ticker but also an everyday word; matching it
-        # bare tagged unrelated tech headlines. "servicenow" remains an alias.
+        # "now" and "ant" are everyday words / collisions ("Ant Group");
+        # "servicenow" and "anthropic" remain explicit aliases.
         self._ticker_map.pop("now", None)
+        self._ticker_map.pop("ant", None)
 
     def classify(self, title: str, summary: str = "", url: str = "") -> dict[str, Any]:
         """Classify article into tickers, layers, themes, and sentiment."""

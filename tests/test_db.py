@@ -1477,5 +1477,52 @@ class TestDailyMtmStorage:
         assert got.loc[date(2026, 12, 23), "close"] == pytest.approx(739.0)
         assert got.loc[date(2026, 12, 24), "close"] == pytest.approx(741.0)
 
+    def test_universe_dynamic_upsert_ttl_and_expire(self, conn):
+        from arf.db import (
+            expire_stale_hotspots,
+            query_universe_dynamic,
+            upsert_universe_dynamic,
+        )
+
+        written = upsert_universe_dynamic(conn, [
+            {
+                "ticker": "ant",
+                "name": "Anthropic",
+                "leg": "US",
+                "cohort": "newcomer",
+                "pool": "2027-01",
+                "source": "ipo_graduation",
+                "replaces_ticker": "ANTHROPIC",
+                "expires_at": None,
+            },
+            {
+                "ticker": "300888.SZ",
+                "name": "ExpiredHot",
+                "leg": "China",
+                "cohort": "hotspot",
+                "pool": "2027-01",
+                "source": "market_hotspot",
+                "expires_at": date(2026, 12, 20),
+            },
+            {
+                "ticker": "300999.SZ",
+                "name": "FreshHot",
+                "leg": "China",
+                "cohort": "hotspot",
+                "pool": "2027-01",
+                "source": "market_hotspot",
+                "expires_at": date(2027, 2, 20),
+            },
+        ])
+        assert written == 3
+
+        active_as_of = query_universe_dynamic(conn, as_of=date(2026, 12, 27), active_only=True)
+        assert set(active_as_of["ticker"]) == {"ANT", "300999.SZ"}
+
+        expired = expire_stale_hotspots(conn, date(2026, 12, 27))
+        assert expired == 1
+        still_active = query_universe_dynamic(conn, active_only=True)
+        assert set(still_active["ticker"]) == {"ANT", "300999.SZ"}
+
 
 
