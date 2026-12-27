@@ -233,3 +233,56 @@ def test_native_gcs_upload_conflict_raises(tmp_path, monkeypatch):
         pytest.raises(storage.GCSGenerationConflictError, match="generation 7"),
     ):
         storage.upload_db(local_db, expected_generation=7)
+
+
+def test_hmac_generation_locking_roundtrip_and_404(tmp_path, monkeypatch):
+    monkeypatch.setenv("OUTPUT_TARGET", "gcs")
+    monkeypatch.setenv("GCS_BUCKET", "test-bucket")
+    monkeypatch.setenv("GCS_HMAC_KEY", "my-key")
+    monkeypatch.setenv("GCS_HMAC_SECRET", "my-secret")
+
+    local_db = tmp_path / "arf.db"
+
+    # 404 records expected generation 0
+    with patch("requests.head") as mock_head:
+        mock_head.return_value.__enter__.return_value.status_code = 404
+        assert storage.download_db_if_present(local_db) is False
+        assert storage.get_downloaded_generation(local_db) == 0
+
+    # 200 captures x-goog-generation (preferring GET header)
+    mock_get_resp = MagicMock()
+    mock_get_resp.status_code = 200
+    mock_get_resp.headers = {"x-goog-generation": "101"}
+    mock_get_resp.iter_content.return_value = [b"duckdb"]
+    with patch("requests.head") as mock_head, patch("requests.get") as mock_get:
+        head_resp = mock_head.return_value.__enter__.return_value
+        head_resp.status_code = 200
+        head_resp.headers = {"x-goog-generation": "100"}
+        mock_get.return_value.__enter__.return_value = mock_get_resp
+        assert storage.download_db_if_present(local_db) is True
+        assert storage.get_downloaded_generation(local_db) == 101
+
+    # PUT sends x-goog-if-generation-match and records updated generation
+    with patch("requests.put") as mock_put:
+        mock_put.return_value.status_code = 200
+        mock_put.return_value.headers = {"x-goog-generation": "102"}
+        storage.upload_db(local_db)
+        sent_headers = mock_put.call_args.kwargs["headers"]
+        assert sent_headers["x-goog-if-generation-match"] == "101"
+        assert storage.get_downloaded_generation(local_db) == 102
+
+
+def test_hmac_upload_412_raises_without_retry(tmp_path, monkeypatch):
+    monkeypatch.setenv("OUTPUT_TARGET", "gcs")
+    monkeypatch.setenv("GCS_BUCKET", "test-bucket")
+    monkeypatch.setenv("GCS_HMAC_KEY", "my-key")
+    monkeypatch.setenv("GCS_HMAC_SECRET", "my-secret")
+
+    local_db = tmp_path / "arf.db"
+    local_db.write_bytes(b"stale-db")
+    with patch("requests.put") as mock_put:
+        mock_put.return_value.status_code = 412
+        mock_put.return_value.headers = {}
+        with pytest.raises(storage.GCSGenerationConflictError, match="generation 55"):
+            storage.upload_db(local_db, expected_generation=55)
+        assert mock_put.call_count == 1

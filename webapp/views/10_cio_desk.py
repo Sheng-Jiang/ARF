@@ -1222,7 +1222,9 @@ with tab_book:
                 })
                 st.dataframe(_disp, use_container_width=True, hide_index=True)
 
-            _mtm_hist = data.load_portfolio_mtm_history(active_portfolio.id)
+            _mtm_hist = data.load_portfolio_mtm_history(
+                active_portfolio.id, end_date=as_of
+            )
             if len(_mtm_hist) >= 2:
                 _hist = _mtm_hist.sort_values("as_of_date").copy()
                 _hist["date"] = pd.to_datetime(_hist["as_of_date"])
@@ -1235,13 +1237,11 @@ with tab_book:
                         else _hist["nav"].astype(float)
                     ),
                 }
-                if (
-                    "benchmark_close" in _hist.columns
-                    and _hist["benchmark_close"].notna().any()
-                ):
-                    _valid_b = _hist["benchmark_close"].dropna()
-                    _b_base = float(_valid_b.iloc[0])
-                    if _b_base > 0:
+                if "benchmark_close" in _hist.columns:
+                    # Anchor benchmark rebase strictly to row 0 so both curves share the same base date.
+                    _first_b = _hist["benchmark_close"].iloc[0]
+                    if pd.notna(_first_b) and float(_first_b) > 0:
+                        _b_base = float(_first_b)
                         _chart_series[
                             f"{active_portfolio.benchmark} (Base=100)"
                         ] = (_hist["benchmark_close"].astype(float) / _b_base) * 100.0

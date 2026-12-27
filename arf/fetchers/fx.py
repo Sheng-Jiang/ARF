@@ -60,7 +60,7 @@ def _yf_rate(symbol: str) -> float | None:
     try:
         return _yf_rate_once(symbol)
     except Exception:
-        log.warning("FX fetch failed for %s — using fallback constant", symbol, exc_info=True)
+        log.warning("FX fetch failed for %s — rate unavailable", symbol, exc_info=True)
         return None
 
 

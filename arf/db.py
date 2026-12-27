@@ -875,21 +875,15 @@ def upsert_daily_prices(
     if "date" in df.columns:
         df["date"] = pd.to_datetime(df["date"]).dt.date
 
-    # Delete existing data for the tickers in the input dataframe to ensure idempotency
-    tickers = list(df["ticker"].unique())
-    if len(tickers) == 1:
-        conn.execute("DELETE FROM daily_prices WHERE ticker = ?", [tickers[0]])
-    elif len(tickers) > 1:
-        tickers_str = ", ".join(f"'{t}'" for t in tickers)
-        conn.execute(f"DELETE FROM daily_prices WHERE ticker IN ({tickers_str})")
-
     schema_cols = [
         row[0]
         for row in conn.execute("DESCRIBE daily_prices").fetchall()
     ]
     df_cols = [c for c in schema_cols if c in df.columns]
     cols_sql = ", ".join(df_cols)
-    conn.execute(f"INSERT INTO daily_prices ({cols_sql}) SELECT {cols_sql} FROM df")
+    # Use INSERT OR REPLACE on PRIMARY KEY (ticker, date) so short-window
+    # benchmark/holding refreshes never wipe older stored price history.
+    conn.execute(f"INSERT OR REPLACE INTO daily_prices ({cols_sql}) SELECT {cols_sql} FROM df")
     conn.commit()
 
 
@@ -2190,26 +2184,32 @@ def upsert_portfolio_mtm_history(
 def query_portfolio_mtm_history(
     conn: duckdb.DuckDBPyConnection,
     portfolio_id: str | None = None,
+    *,
+    end_date: date | None = None,
 ) -> pd.DataFrame:
     """Return daily operational MTM history ordered by date ascending.
 
-    Returns an empty DataFrame with the canonical schema if the table is absent.
+    When *end_date* is provided, rows after *end_date* are excluded to preserve
+    point-in-time alignment. Returns an empty DataFrame with the canonical
+    schema if the table is absent.
     """
+    clauses: list[str] = []
+    params: list[object] = []
+    if portfolio_id is not None and portfolio_id.strip():
+        clauses.append("portfolio_id = ?")
+        params.append(portfolio_id.strip())
+    if end_date is not None:
+        clauses.append("as_of_date <= ?")
+        params.append(end_date)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     try:
-        if portfolio_id is not None and portfolio_id.strip():
-            return conn.execute(
-                """
-                SELECT * FROM portfolio_mtm_history
-                WHERE portfolio_id = ?
-                ORDER BY as_of_date ASC, portfolio_id ASC
-                """,
-                [portfolio_id.strip()],
-            ).fetchdf()
         return conn.execute(
-            """
+            f"""
             SELECT * FROM portfolio_mtm_history
+            {where}
             ORDER BY as_of_date ASC, portfolio_id ASC
-            """
+            """,
+            params,
         ).fetchdf()
     except duckdb.CatalogException:
         return pd.DataFrame(columns=list(_PORTFOLIO_MTM_HISTORY_COLUMNS))

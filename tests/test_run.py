@@ -495,3 +495,230 @@ def test_run_daily_mtm_scopes_by_leg_and_preserves_snapshots(tmp_path):
         assert us_row["benchmark_close"] == pytest.approx(740.0)
     finally:
         conn.close()
+
+
+def test_run_daily_mtm_upload_error_not_masked_by_closed_conn(tmp_path):
+    """Non-conflict upload failure after conn.close() propagates its real error."""
+    from datetime import date
+    from unittest.mock import patch
+
+    import pandas as pd
+
+    from arf.db import init_db, upsert_daily_prices
+    from arf.run import run_daily_mtm
+
+    data_dir = tmp_path / "data"
+    conn = init_db(data_dir / "arf.db")
+    as_of = date(2026, 12, 24)
+    upsert_daily_prices(
+        conn,
+        pd.DataFrame([
+            {"ticker": "SPY", "date": as_of, "open": 738.0, "high": 742.0, "low": 737.0, "close": 740.0, "volume": 5000.0},
+        ]),
+    )
+    conn.close()
+
+    with (
+        patch("arf.run.storage.is_gcs_mode", return_value=True),
+        patch("arf.run.storage.download_db_if_present", return_value=True),
+        patch("arf.run.storage.upload_db", side_effect=RuntimeError("503 backend unavailable")),
+        patch("arf.run._run_technical_pipeline"),
+        patch("arf.fetchers.fx.fetch_observed_fx_rates", return_value={"USD": 1.0}),
+        patch("arf.fetchers.prices.fetch_daily_prices_any", return_value=pd.DataFrame()),
+        patch("arf.agent.cio_loop.evaluate_thesis_watchdog", return_value=[]),
+        patch("arf.news.sync.sync_financial_press", return_value=0),
+        pytest.raises(RuntimeError, match="503 backend unavailable"),
+    ):
+        run_daily_mtm(as_of=as_of, data_dir=data_dir, trigger_source="scheduler", leg="US")
+
+
+def test_run_pipeline_upload_conflict_not_masked_by_closed_conn(tmp_path):
+    """412 GCSGenerationConflictError in run_pipeline propagates without hitting closed conn."""
+    from datetime import date
+    from unittest.mock import MagicMock, patch
+
+    import pandas as pd
+
+    from arf.fetchers.base import StockData
+    from arf.run import run_pipeline
+    from arf.storage import GCSGenerationConflictError
+
+    universe_yaml = tmp_path / "universe.yaml"
+    universe_yaml.write_text(
+        "- ticker: NVDA\n"
+        "  name: NVIDIA\n"
+        "  leg: US\n"
+        "  layer: L2\n"
+        "  pure_play_pct: 90.0\n"
+        "  cohort: core\n"
+        "  pool: 2026Q3\n",
+        encoding="utf-8",
+    )
+    sd = StockData(
+        ticker="NVDA",
+        as_of_date=date(2026, 12, 27),
+        price=145.0,
+        market_cap_usd=3.5e12,
+        data_source="yfinance",
+    )
+    scored = pd.DataFrame([
+        {
+            "ticker": "NVDA", "name": "NVIDIA", "leg": "US", "layer": "L2",
+            "cohort": "core", "price": 145.0, "market_cap_usd": 3.5e12,
+            "e_score": 90.0, "v_score": 40.0, "arf": 60.0, "decile": 5,
+            "froth_flag": False, "data_source": "yfinance",
+        }
+    ])
+
+    with (
+        patch("arf.run.storage.is_gcs_mode", return_value=True),
+        patch("arf.run.storage.download_db_if_present", return_value=True),
+        patch("arf.run.storage.upload_db", side_effect=GCSGenerationConflictError("gen conflict")),
+        patch("arf.run.fetch_all", return_value=[sd]),
+        patch("arf.run._merge_leg_scoped_snapshot", return_value=scored),
+        patch("arf.run._archive_active_pools"),
+        patch("arf.run._run_technical_pipeline"),
+        patch("arf.run._run_research_pipeline"),
+        patch("arf.run._maybe_generate_research_synthesis"),
+        patch("arf.run._run_value_chain_pipeline"),
+        patch("arf.run._run_forecast_pipeline"),
+        patch("arf.run._maybe_generate_gemini_summaries"),
+        patch("arf.news.sync.sync_financial_press", return_value=0),
+        patch("arf.run.write_report"),
+        patch("arf.run._maybe_generate_weekly_report"),
+        patch("arf.run._maybe_generate_cio_briefings", return_value=(None, None)),
+        patch("arf.run.query_thermometer_series", return_value=MagicMock()),
+        pytest.raises(GCSGenerationConflictError, match="gen conflict"),
+    ):
+        run_pipeline(
+            as_of=date(2026, 12, 27),
+            data_dir=tmp_path / "data",
+            report_dir=tmp_path / "reports",
+            universe_path=universe_yaml,
+        )
+
+
+def test_run_daily_mtm_holiday_skips_duplicate_and_marks_partial(tmp_path):
+    """On a holiday with no bars dated as_of, skip MTM write and record partial status."""
+    from datetime import date
+    from unittest.mock import patch
+
+    import pandas as pd
+
+    from arf.db import init_db, query_portfolio_mtm_history, upsert_daily_prices
+    from arf.run import run_daily_mtm
+
+    data_dir = tmp_path / "data"
+    conn = init_db(data_dir / "arf.db")
+    prior = date(2026, 12, 24)
+    holiday = date(2026, 12, 25)
+    upsert_daily_prices(
+        conn,
+        pd.DataFrame([
+            {"ticker": "NVDA", "date": prior, "open": 140.0, "high": 146.0, "low": 139.0, "close": 145.0, "volume": 2000.0},
+            {"ticker": "SPY", "date": prior, "open": 738.0, "high": 742.0, "low": 737.0, "close": 740.0, "volume": 5000.0},
+        ]),
+    )
+    conn.close()
+
+    with (
+        patch("arf.run.storage.is_gcs_mode", return_value=False),
+        patch("arf.run._run_technical_pipeline", side_effect=RuntimeError("akshare down")),
+        patch("arf.fetchers.fx.fetch_observed_fx_rates", return_value={"USD": 1.0}),
+        patch("arf.fetchers.prices.fetch_daily_prices_any", return_value=pd.DataFrame()),
+        patch("arf.agent.cio_loop.evaluate_thesis_watchdog", return_value=[]),
+        patch("arf.news.sync.sync_financial_press", return_value=0),
+    ):
+        res = run_daily_mtm(as_of=holiday, data_dir=data_dir, trigger_source="scheduler", leg="US")
+
+    assert res == {}
+    conn = init_db(data_dir / "arf.db")
+    try:
+        assert query_portfolio_mtm_history(conn).empty
+        run_row = conn.execute(
+            "SELECT status, tickers_ok, tickers_failed FROM runs ORDER BY started_at DESC LIMIT 1"
+        ).fetchone()
+        assert run_row is not None
+        assert run_row[0] == "partial"
+        assert run_row[1] == 0
+        assert run_row[2] > 0
+    finally:
+        conn.close()
+
+
+def test_run_daily_mtm_fetches_off_universe_holding_explicitly(tmp_path):
+    """A holding in cio_book.yaml absent from universe.yaml is fetched directly."""
+    from datetime import date
+    from unittest.mock import patch
+
+    import pandas as pd
+
+    from arf.db import init_db, query_portfolio_mtm_history
+    from arf.run import run_daily_mtm
+
+    data_dir = tmp_path / "data"
+    as_of = date(2026, 12, 24)
+
+    universe_yaml = tmp_path / "universe.yaml"
+    universe_yaml.write_text("[]\n", encoding="utf-8")
+
+    book_yaml = tmp_path / "cio_book.yaml"
+    book_yaml.write_text(
+        "schema_version: 1\n"
+        "portfolios:\n"
+        "  - id: us_off\n"
+        "    name: Off Universe\n"
+        "    leg: US\n"
+        "    currency: USD\n"
+        "    inception_date: 2026-12-21\n"
+        "    initial_capital: 10000\n"
+        "    cash_reserve: 5000\n"
+        "    benchmark: SPY\n"
+        "    holdings:\n"
+        "      - ticker: OFFU\n"
+        "        shares: 10\n"
+        "        cost_basis: 500\n"
+        "        currency: USD\n",
+        encoding="utf-8",
+    )
+
+    fetched: list[str] = []
+
+    def _fake_fetch(ticker, start, end, adjust="qfq"):
+        fetched.append(ticker)
+        px = 520.0 if ticker == "OFFU" else 740.0
+        return pd.DataFrame([
+            {"ticker": ticker, "date": as_of, "open": px, "high": px, "low": px, "close": px, "volume": 100.0}
+        ])
+
+    with (
+        patch("arf.run.storage.is_gcs_mode", return_value=False),
+        patch("arf.run._run_technical_pipeline"),
+        patch("arf.fetchers.fx.fetch_observed_fx_rates", return_value={"USD": 1.0}),
+        patch("arf.fetchers.prices.fetch_daily_prices_any", side_effect=_fake_fetch),
+        patch("arf.agent.cio_loop.evaluate_thesis_watchdog", return_value=[]),
+        patch("arf.news.sync.sync_financial_press", return_value=0),
+    ):
+        res = run_daily_mtm(
+            as_of=as_of,
+            data_dir=data_dir,
+            universe_path=universe_yaml,
+            book_path=book_yaml,
+            leg="US",
+        )
+
+    assert "OFFU" in fetched
+    assert "SPY" in fetched
+    assert res["us_off"]["summary"]["nav"] == pytest.approx(10_200.0)
+
+    conn = init_db(data_dir / "arf.db")
+    try:
+        hist = query_portfolio_mtm_history(conn, "us_off")
+        assert len(hist) == 1
+        assert hist.iloc[0]["nav"] == pytest.approx(10_200.0)
+        run_row = conn.execute(
+            "SELECT status, tickers_ok, tickers_failed FROM runs ORDER BY started_at DESC LIMIT 1"
+        ).fetchone()
+        assert run_row == ("success", 1, 0)
+    finally:
+        conn.close()

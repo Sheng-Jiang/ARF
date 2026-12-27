@@ -1448,5 +1448,34 @@ class TestDailyMtmStorage:
         assert len(us_rows) == 1
         assert us_rows.iloc[0]["nav"] == pytest.approx(10_100.0)
 
+        # Point-in-time end_date filter excludes rows after d1.
+        pit_rows = query_portfolio_mtm_history(conn, "cn_hk_100k", end_date=d1)
+        assert len(pit_rows) == 1
+        assert pit_rows.iloc[0]["as_of_date"].date() == d1
+
+    def test_upsert_daily_prices_preserves_older_history(self, conn):
+        from arf.db import query_daily_prices, upsert_daily_prices
+
+        full = pd.DataFrame([
+            {"ticker": "SPY", "date": date(2026, 10, 1), "open": 700.0, "high": 705.0, "low": 698.0, "close": 702.0, "volume": 100.0},
+            {"ticker": "SPY", "date": date(2026, 12, 23), "open": 735.0, "high": 739.0, "low": 734.0, "close": 738.0, "volume": 200.0},
+        ])
+        upsert_daily_prices(conn, full)
+
+        # Upsert a shorter slice replacing 12-23 and adding 12-24; 10-01 must remain.
+        short = pd.DataFrame([
+            {"ticker": "SPY", "date": date(2026, 12, 23), "open": 735.0, "high": 740.0, "low": 734.0, "close": 739.0, "volume": 250.0},
+            {"ticker": "SPY", "date": date(2026, 12, 24), "open": 739.0, "high": 742.0, "low": 738.0, "close": 741.0, "volume": 180.0},
+        ])
+        upsert_daily_prices(conn, short)
+
+        got = query_daily_prices(conn, "SPY").set_index(
+            query_daily_prices(conn, "SPY")["date"].dt.date
+        )
+        assert list(got.index) == [date(2026, 10, 1), date(2026, 12, 23), date(2026, 12, 24)]
+        assert got.loc[date(2026, 10, 1), "close"] == pytest.approx(702.0)
+        assert got.loc[date(2026, 12, 23), "close"] == pytest.approx(739.0)
+        assert got.loc[date(2026, 12, 24), "close"] == pytest.approx(741.0)
+
 
 

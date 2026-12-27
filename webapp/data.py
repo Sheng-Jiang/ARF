@@ -709,12 +709,18 @@ def load_ticker_news_signals(
     )
 
 
-def load_portfolio_mtm_history(portfolio_id: str | None = None) -> pd.DataFrame:
+def load_portfolio_mtm_history(
+    portfolio_id: str | None = None,
+    *,
+    end_date: date | None = None,
+) -> pd.DataFrame:
     """Load daily operational MTM history from DuckDB (empty DataFrame if absent)."""
     from arf.db import query_portfolio_mtm_history
 
     try:
-        return query_portfolio_mtm_history(_open_conn(), portfolio_id=portfolio_id)
+        return query_portfolio_mtm_history(
+            _open_conn(), portfolio_id=portfolio_id, end_date=end_date
+        )
     except Exception:
         log.warning("Could not load portfolio_mtm_history for %s", portfolio_id, exc_info=True)
         return pd.DataFrame()

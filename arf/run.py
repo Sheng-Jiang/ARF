@@ -840,41 +840,54 @@ def run_pipeline(
             tickers_total=len(stocks), tickers_ok=ok, tickers_failed=failed,
         )
         conn.close()
-
-        if storage.is_gcs_mode():
-            storage.upload_db(db_path)
-            storage.upload_artifact(parquet_path, f"snapshots/arf_{as_of}.parquet")
-            md_path = report_dir / f"arf_{as_of}.md"
-            if md_path.exists():
-                storage.upload_artifact(md_path, f"reports/arf_{as_of}.md")
-            thermo_html = report_dir / "thermometer.html"
-            if thermo_html.exists():
-                storage.upload_artifact(thermo_html, "reports/thermometer.html")
-            if delta_path is not None and delta_path.exists():
-                storage.upload_artifact(delta_path, f"reports/weekly_delta_{as_of}.md")
-                storage.upload_artifact(delta_path, "reports/latest_weekly_delta.md")
-            if packet_path is not None and packet_path.exists():
-                storage.upload_artifact(packet_path, f"reports/cio_packet_{as_of}.md")
-                storage.upload_artifact(packet_path, "reports/latest_cio_packet.md")
-            console.print("Synced artifacts to GCS")
-
-        _print_health_summary(df, as_of)
-        return df
     except Exception as exc:
         log.exception("Pipeline failed")
-        finish_run(
-            conn, run_id=run_id, status="error",
-            tickers_total=0, tickers_ok=0, tickers_failed=0,
-            error_message=str(exc),
-        )
-        conn.close()
+        try:
+            finish_run(
+                conn, run_id=run_id, status="error",
+                tickers_total=0, tickers_ok=0, tickers_failed=0,
+                error_message=str(exc),
+            )
+        finally:
+            conn.close()
         if storage.is_gcs_mode():
             # Persist the run-failure record so the webapp can show it.
             try:
                 storage.upload_db(db_path)
+            except storage.GCSGenerationConflictError:
+                log.warning("Skipping failure-record DB upload due to GCS generation conflict")
             except Exception:
                 log.exception("Failed to upload DB after pipeline failure")
         raise
+
+    # Upload outside the DB try/except so upload errors (including 412 conflicts)
+    # are never caught by finish_run() against an already-closed connection.
+    if storage.is_gcs_mode():
+        try:
+            storage.upload_db(db_path)
+        except storage.GCSGenerationConflictError:
+            log.error(
+                "GCS generation conflict uploading arf.db after full pipeline (%s) — aborting without overwrite",
+                as_of,
+            )
+            raise
+        storage.upload_artifact(parquet_path, f"snapshots/arf_{as_of}.parquet")
+        md_path = report_dir / f"arf_{as_of}.md"
+        if md_path.exists():
+            storage.upload_artifact(md_path, f"reports/arf_{as_of}.md")
+        thermo_html = report_dir / "thermometer.html"
+        if thermo_html.exists():
+            storage.upload_artifact(thermo_html, "reports/thermometer.html")
+        if delta_path is not None and delta_path.exists():
+            storage.upload_artifact(delta_path, f"reports/weekly_delta_{as_of}.md")
+            storage.upload_artifact(delta_path, "reports/latest_weekly_delta.md")
+        if packet_path is not None and packet_path.exists():
+            storage.upload_artifact(packet_path, f"reports/cio_packet_{as_of}.md")
+            storage.upload_artifact(packet_path, "reports/latest_cio_packet.md")
+        console.print("Synced artifacts to GCS")
+
+    _print_health_summary(df, as_of)
+    return df
 
 
 def _print_health_summary(df: pd.DataFrame, as_of: date) -> None:
@@ -986,15 +999,18 @@ def run_daily_mtm(
             log.warning("Live FX fetch failed in daily-mtm (%s) — using USD=1.0 only", exc)
             observed_fx = {"USD": 1.0}
 
+        tech_failed = False
         try:
             _run_technical_pipeline(conn, latest_snap, universe, as_of, leg=leg)
         except Exception:
+            tech_failed = True
             log.exception("Technical pipeline failed in daily-mtm — continuing")
 
         resolved_book_path = book_path if book_path is not None else DEFAULT_CIO_BOOK_PATH
         book = load_cio_book(resolved_book_path)
         results: dict[str, dict] = {}
         matching_held: list[str] = []
+        fresh_by_ticker: dict[str, bool] = {}
 
         if book is not None:
             bench_start = (as_of - timedelta(days=30)).isoformat()
@@ -1016,11 +1032,39 @@ def run_daily_mtm(
                     tk = holding.ticker.strip().upper()
                     matching_held.append(tk)
                     hit = _latest_daily_close(conn, tk, as_of)
-                    if hit is not None:
+                    # Explicitly fetch holdings absent from universe.yaml (or stale vs as_of)
+                    # so off-universe book names never freeze silently at cost/snapshot price.
+                    if hit is None or hit[0] < as_of:
+                        try:
+                            h_df = fetch_daily_prices_any(tk, bench_start, bench_end, adjust="qfq")
+                            if not h_df.empty:
+                                upsert_daily_prices(conn, h_df)
+                                hit = _latest_daily_close(conn, tk, as_of)
+                        except Exception as exc:
+                            log.warning("Explicit bar fetch failed for holding %s: %s", tk, exc)
+                    if hit is None:
+                        log.warning("No daily close <= %s found for holding %s", as_of, tk)
+                        fresh_by_ticker[tk] = False
+                    else:
                         latest_prices[tk] = hit
+                        fresh_by_ticker[tk] = hit[0] == as_of
 
                 bench_hit = _latest_daily_close(conn, portfolio.benchmark, as_of)
                 bench_close = bench_hit[1] if bench_hit is not None else None
+
+                # Guard against stamping stale closes under a market-holiday date.
+                has_fresh_bar = any(d == as_of for d, _ in latest_prices.values()) or (
+                    bench_hit is not None and bench_hit[0] == as_of
+                )
+                if not has_fresh_bar:
+                    log.info(
+                        "Skipping portfolio_mtm_history write for %s on %s: "
+                        "no bar dated %s (market holiday or fetch outage)",
+                        portfolio.id,
+                        as_of,
+                        as_of,
+                    )
+                    continue
 
                 mtm = evaluate_portfolio_mtm(
                     portfolio,
@@ -1069,50 +1113,54 @@ def run_daily_mtm(
             except Exception:
                 log.exception("Financial press sync failed in daily-mtm — continuing")
 
-        total_holdings = len(dict.fromkeys(matching_held))
+        unique_holdings = list(dict.fromkeys(matching_held))
+        total_holdings = len(unique_holdings)
+        fresh_ok = sum(1 for tk in unique_holdings if fresh_by_ticker.get(tk, False))
+        stale_or_missing = total_holdings - fresh_ok
+        run_status = "partial" if (tech_failed or stale_or_missing > 0) else "success"
         finish_run(
             conn,
             run_id=run_id,
-            status="success",
+            status=run_status,
             tickers_total=total_holdings,
-            tickers_ok=total_holdings,
-            tickers_failed=0,
+            tickers_ok=fresh_ok,
+            tickers_failed=stale_or_missing,
         )
         conn.close()
-
+    except Exception as exc:
+        log.exception("Daily MTM run failed")
+        try:
+            finish_run(
+                conn,
+                run_id=run_id,
+                status="error",
+                tickers_total=0,
+                tickers_ok=0,
+                tickers_failed=0,
+                error_message=str(exc),
+            )
+        finally:
+            conn.close()
         if storage.is_gcs_mode():
             try:
                 storage.upload_db(db_path)
             except storage.GCSGenerationConflictError:
-                log.error(
-                    "GCS generation conflict uploading arf.db after daily-mtm (%s) — aborting without overwrite",
-                    leg_label,
-                )
-                raise
-        return results
-    except Exception as exc:
-        if not isinstance(exc, storage.GCSGenerationConflictError):
-            log.exception("Daily MTM run failed")
-            try:
-                finish_run(
-                    conn,
-                    run_id=run_id,
-                    status="error",
-                    tickers_total=0,
-                    tickers_ok=0,
-                    tickers_failed=0,
-                    error_message=str(exc),
-                )
-            finally:
-                conn.close()
-            if storage.is_gcs_mode():
-                try:
-                    storage.upload_db(db_path)
-                except storage.GCSGenerationConflictError:
-                    log.warning("Skipping failure-record DB upload due to GCS generation conflict")
-                except Exception:
-                    log.exception("Failed to upload DB after daily-mtm failure")
+                log.warning("Skipping failure-record DB upload due to GCS generation conflict")
+            except Exception:
+                log.exception("Failed to upload DB after daily-mtm failure")
         raise
+
+    # Upload outside the DB try/except so upload errors never hit the closed conn.
+    if storage.is_gcs_mode():
+        try:
+            storage.upload_db(db_path)
+        except storage.GCSGenerationConflictError:
+            log.error(
+                "GCS generation conflict uploading arf.db after daily-mtm (%s) — aborting without overwrite",
+                leg_label,
+            )
+            raise
+    return results
 
 
 def main() -> None:
