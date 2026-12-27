@@ -290,6 +290,34 @@ class TestDualTrackNormalizationAndReplay:
         # CNY ticker unchanged
         assert out["300308.SZ"].loc[2, "close"] == pytest.approx(362.0)
 
+    def test_normalize_prices_bounds_forward_fill_for_suspended_names(self):
+        from arf.cio import normalize_prices_to_currency
+
+        raw = {
+            "000001.SZ": pd.DataFrame({
+                "ticker": ["000001.SZ"],
+                "date": [date(2026, 12, 18)],
+                "open": [10.0], "high": [10.5], "low": [9.8], "close": [10.2], "volume": [1000],
+            }),
+        }
+        align = [
+            date(2026, 12, 18),
+            date(2026, 12, 21),
+            date(2026, 12, 22),
+            date(2026, 12, 23),
+            date(2026, 12, 24),
+        ]
+        out = normalize_prices_to_currency(
+            raw, target_currency="CNY", align_dates=align, max_ffill_days=2
+        )
+        # Day 0 real + days 1–2 forward-filled; days 3–4 dropped as missing!
+        assert list(out["000001.SZ"]["date"]) == [
+            date(2026, 12, 18),
+            date(2026, 12, 21),
+            date(2026, 12, 22),
+        ]
+        assert list(out["000001.SZ"]["close"]) == pytest.approx([10.2, 10.2, 10.2])
+
     def test_dual_mandates_replay_end_to_end(self):
         from arf.cio import cn_hk_mandate_path, run_replay, us_mandate_path
 

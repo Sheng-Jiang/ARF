@@ -7,9 +7,17 @@ from typing import Any, Literal
 
 import pandas as pd
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from arf.agent.schemas import KillCondition
+from arf.fetchers.fx import (
+    DEFAULT_CHF,
+    DEFAULT_CNY,
+    DEFAULT_DKK,
+    DEFAULT_EUR,
+    DEFAULT_GBP,
+    DEFAULT_HKD,
+)
 
 DEFAULT_CIO_BOOK_PATH = Path(__file__).resolve().parents[1] / "config" / "cio_book.yaml"
 
@@ -19,16 +27,18 @@ CURRENCY_SYMBOLS: dict[str, str] = {
     "HKD": "HK$",
     "EUR": "€",
     "CHF": "CHF ",
+    "DKK": "DKK ",
     "GBP": "£",
 }
 
 _FALLBACK_FX_PER_USD: dict[str, float] = {
     "USD": 1.0,
-    "CNY": 6.7034,
-    "HKD": 7.8352,
-    "EUR": 0.92,
-    "CHF": 0.88,
-    "GBP": 0.79,
+    "CNY": DEFAULT_CNY,
+    "HKD": DEFAULT_HKD,
+    "EUR": DEFAULT_EUR,
+    "CHF": DEFAULT_CHF,
+    "DKK": DEFAULT_DKK,
+    "GBP": DEFAULT_GBP,
 }
 
 
@@ -64,6 +74,7 @@ class PortfolioBook(BaseModel):
 
     id: str = Field(min_length=1)
     name: str = Field(min_length=1)
+    name_en: str | None = None
     leg: Literal["US", "China", "Global"]
     currency: Literal["USD", "CNY", "HKD"]
     inception_date: date
@@ -79,6 +90,26 @@ class PortfolioBook(BaseModel):
         if isinstance(value, date):
             return value
         return date.fromisoformat(str(value))
+
+    @model_validator(mode="after")
+    def _validate_holdings_for_ledger(self) -> PortfolioBook:
+        base_ccy = self.currency.strip().upper()
+        for h in self.holdings:
+            if h.shares is None or h.shares <= 0:
+                raise ValueError(
+                    f"portfolio {self.id!r} holding {h.ticker}: shares must be > 0"
+                )
+            if h.cost_basis is None or h.cost_basis <= 0:
+                raise ValueError(
+                    f"portfolio {self.id!r} holding {h.ticker}: cost_basis must be > 0"
+                )
+            holding_ccy = _infer_currency(h.ticker, h.currency)
+            if holding_ccy != base_ccy and (h.cost_fx_rate is None or h.cost_fx_rate <= 0):
+                raise ValueError(
+                    f"portfolio {self.id!r} holding {h.ticker} ({holding_ccy}->{base_ccy}): "
+                    "cost_fx_rate is required for cross-currency holdings"
+                )
+        return self
 
 
 class BookWatchItem(BaseModel):
@@ -205,14 +236,38 @@ def _fx_multiplier(
     return to_rate / from_rate
 
 
+def extract_snapshot_fx_rates(snapshot_df: pd.DataFrame) -> dict[str, float]:
+    """Return USD->local FX rates overlaid from *snapshot_df* onto shared defaults."""
+    rates = dict(_FALLBACK_FX_PER_USD)
+    if not snapshot_df.empty and {"currency", "fx_rate_usd"}.issubset(snapshot_df.columns):
+        for _, r in snapshot_df.iterrows():
+            ccy = r.get("currency")
+            fx = r.get("fx_rate_usd")
+            if pd.notna(ccy) and pd.notna(fx):
+                try:
+                    fx_f = float(fx)
+                    if fx_f > 0:
+                        rates[str(ccy).strip().upper()] = fx_f
+                except (TypeError, ValueError):
+                    pass
+    return rates
+
+
 def evaluate_portfolio_mtm(
     portfolio: PortfolioBook,
     snapshot_df: pd.DataFrame,
     latest_prices: dict[str, tuple[date, float]] | None = None,
     fx_rates: dict[str, float] | None = None,
+    *,
+    as_of: date | None = None,
 ) -> dict[str, Any]:
-    """Compute mark-to-market ledger and NAV summary for one operational PortfolioBook."""
-    rates = dict(_FALLBACK_FX_PER_USD)
+    """Compute mark-to-market ledger and NAV summary for one operational PortfolioBook.
+
+    If *as_of* (or the snapshot date) precedes ``portfolio.inception_date``, positions
+    are held flat at inception cost (``pre_inception=True``, zero P&L) so historical
+    snapshots never pair Dec-21 cost bases with earlier market prices.
+    """
+    rates = extract_snapshot_fx_rates(snapshot_df)
     snap_by_ticker: dict[str, dict[str, Any]] = {}
     snap_as_of: date | None = None
     if not snapshot_df.empty:
@@ -222,15 +277,6 @@ def evaluate_portfolio_mtm(
             if not t:
                 continue
             snap_by_ticker[t] = rd
-            ccy = rd.get("currency")
-            fx = rd.get("fx_rate_usd")
-            if pd.notna(ccy) and pd.notna(fx):
-                try:
-                    fx_f = float(fx)
-                    if fx_f > 0:
-                        rates[str(ccy).strip().upper()] = fx_f
-                except (TypeError, ValueError):
-                    pass
             if snap_as_of is None and pd.notna(rd.get("as_of_date")):
                 raw_d = rd["as_of_date"]
                 snap_as_of = raw_d.date() if isinstance(raw_d, pd.Timestamp) else raw_d
@@ -240,11 +286,16 @@ def evaluate_portfolio_mtm(
             if v and v > 0:
                 rates[str(k).strip().upper()] = float(v)
 
+    resolved_as_of = as_of if as_of is not None else snap_as_of
+    pre_inception = (
+        resolved_as_of is not None and resolved_as_of < portfolio.inception_date
+    )
+
     base_ccy = portfolio.currency.upper()
     rows: list[dict[str, Any]] = []
     total_cost_base = 0.0
     total_mv_base = 0.0
-    max_live_date: date | None = snap_as_of
+    max_live_date: date | None = None if pre_inception else resolved_as_of
 
     for h in portfolio.holdings:
         t = h.ticker.strip().upper()
@@ -253,19 +304,20 @@ def evaluate_portfolio_mtm(
         shares = float(h.shares or 0.0)
         cost_basis = float(h.cost_basis or 0.0)
         entry_fx = float(h.cost_fx_rate) if h.cost_fx_rate else _fx_multiplier(holding_ccy, base_ccy, rates)
-        live_fx = _fx_multiplier(holding_ccy, base_ccy, rates)
+        live_fx = entry_fx if pre_inception else _fx_multiplier(holding_ccy, base_ccy, rates)
 
         live_price: float | None = None
-        live_date: date | None = snap_as_of
-        if latest_prices and t in latest_prices:
-            ld, lp = latest_prices[t]
-            if lp is not None and lp > 0:
-                live_price = float(lp)
-                live_date = ld
-        if live_price is None and pd.notna(s_row.get("price")):
-            p_val = float(s_row["price"])
-            if p_val > 0:
-                live_price = p_val
+        live_date: date | None = None if pre_inception else resolved_as_of
+        if not pre_inception:
+            if latest_prices and t in latest_prices:
+                ld, lp = latest_prices[t]
+                if lp is not None and lp > 0:
+                    live_price = float(lp)
+                    live_date = ld
+            if live_price is None and pd.notna(s_row.get("price")):
+                p_val = float(s_row["price"])
+                if p_val > 0:
+                    live_price = p_val
         if live_price is None:
             live_price = cost_basis
 
@@ -313,7 +365,7 @@ def evaluate_portfolio_mtm(
     for row in rows:
         row["weight_pct"] = round(row["market_value_base"] / nav, 6) if nav > 0 else 0.0
 
-    unrealized_pnl = nav - portfolio.initial_capital
+    unrealized_pnl = 0.0 if pre_inception else (nav - portfolio.initial_capital)
     total_return_pct = (
         unrealized_pnl / portfolio.initial_capital if portfolio.initial_capital > 0 else 0.0
     )
@@ -323,10 +375,12 @@ def evaluate_portfolio_mtm(
         "summary": {
             "portfolio_id": portfolio.id,
             "name": portfolio.name,
+            "name_en": portfolio.name_en or portfolio.name,
             "leg": portfolio.leg,
             "currency": base_ccy,
             "currency_symbol": CURRENCY_SYMBOLS.get(base_ccy, f"{base_ccy} "),
             "inception_date": portfolio.inception_date,
+            "pre_inception": pre_inception,
             "initial_capital": round(portfolio.initial_capital, 2),
             "cash_reserve": round(portfolio.cash_reserve, 2),
             "cost_invested": round(total_cost_base, 2),

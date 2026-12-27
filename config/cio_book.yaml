@@ -14,6 +14,7 @@ updated_at: "2026-12-27"
 portfolios:
   - id: cn_hk_100k
     name: "中国 A+H AI 复利组合 (¥100K)"
+    name_en: "China A+HK AI Compounders (¥100K)"
     leg: China
     currency: CNY
     inception_date: "2026-12-21"
@@ -73,6 +74,7 @@ portfolios:
 
   - id: us_10k
     name: "美股 AI 复利组合 ($10K)"
+    name_en: "US AI Compounders ($10K)"
     leg: US
     currency: USD
     inception_date: "2026-12-21"

@@ -9,7 +9,8 @@ hardcoded sample — if the replay cannot run, the page says so.
 from __future__ import annotations
 
 import os
-from datetime import date
+from datetime import date, timedelta
+from pathlib import Path
 
 import pandas as pd
 import plotly.express as px
@@ -99,8 +100,12 @@ try:
         us_mandate_path,
     )
     from arf.cio_book import (
+        CURRENCY_SYMBOLS as _BOOK_CURRENCY_SYMBOLS,
+    )
+    from arf.cio_book import (
         DEFAULT_CIO_BOOK_PATH,
         evaluate_portfolio_mtm,
+        extract_snapshot_fx_rates,
         get_portfolio,
         load_cio_book,
     )
@@ -127,16 +132,33 @@ except (ValidationError, ValueError, yaml.YAMLError) as exc:
         )
     )
 
-_MODE_OPTIONS = [
-    ("cn_hk_100k", tr("🇨🇳 中国 A+H 组合 (¥100K · 建仓 2026-12-21)", "🇨🇳 China A+HK Portfolio (¥100K · Since 2026-12-21)")),
-    ("us_10k", tr("🇺🇸 美股组合 ($10K · 建仓 2026-12-21)", "🇺🇸 US Portfolio ($10K · Since 2026-12-21)")),
-    ("ls_benchmark", tr("⚖️ ARF 美股多空基准 ($100K · 120D)", "⚖️ ARF US L/S Benchmark ($100K · 120D)")),
-]
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_is_en_ui = get_current_lang() == "en"
+_portfolios_list = _cio_book_top.portfolios if _cio_book_top is not None else []
+_MODE_OPTIONS: list[tuple[str, str]] = []
+for _p in _portfolios_list:
+    _p_title = (_p.name_en or _p.name) if _is_en_ui else _p.name
+    _p_flag = "🇨🇳" if _p.leg == "China" else ("🇺🇸" if _p.leg == "US" else "🌐")
+    _MODE_OPTIONS.append(
+        (
+            _p.id,
+            tr(
+                f"{_p_flag} {_p_title} · 建仓 {_p.inception_date}",
+                f"{_p_flag} {_p_title} · Since {_p.inception_date}",
+            ),
+        )
+    )
+_MODE_OPTIONS.append(
+    (
+        "ls_benchmark",
+        tr("⚖️ ARF 美股多空基准 ($100K · 120D)", "⚖️ ARF US L/S Benchmark ($100K · 120D)"),
+    )
+)
 _mode_labels = dict(_MODE_OPTIONS)
 active_mode = st.radio(
     tr("组合与模拟委托", "Portfolio & Simulation Mandate"),
     options=[k for k, _ in _MODE_OPTIONS],
-    index=0 if get_portfolio(_cio_book_top, "cn_hk_100k") is not None else 2,
+    index=0,
     horizontal=True,
     format_func=lambda k: _mode_labels[k],
     key="cio_portfolio_mode",
@@ -144,24 +166,26 @@ active_mode = st.radio(
 
 active_portfolio = (
     get_portfolio(_cio_book_top, active_mode)
-    if active_mode in ("cn_hk_100k", "us_10k")
+    if active_mode != "ls_benchmark"
     else None
 )
-if active_mode == "cn_hk_100k":
-    mandate_path = cn_hk_mandate_path()
-    base_currency = "CNY"
-    base_symbol = "¥"
-    benchmark_ticker = "510300.SH"
-elif active_mode == "us_10k":
-    mandate_path = us_mandate_path()
-    base_currency = "USD"
-    base_symbol = "$"
-    benchmark_ticker = "SPY"
+if active_portfolio is not None:
+    if active_portfolio.mandate_path:
+        mandate_path = _REPO_ROOT / active_portfolio.mandate_path
+    elif active_portfolio.leg == "China":
+        mandate_path = cn_hk_mandate_path()
+    else:
+        mandate_path = us_mandate_path()
+    base_currency = active_portfolio.currency.upper()
+    base_symbol = _BOOK_CURRENCY_SYMBOLS.get(base_currency, f"{base_currency} ")
+    benchmark_ticker = active_portfolio.benchmark
+    active_leg = active_portfolio.leg
 else:
     mandate_path = default_mandate_path()
     base_currency = "USD"
     base_symbol = "$"
     benchmark_ticker = "SPY"
+    active_leg = "US"
 
 if not mandate_path.exists():
     st.error(tr(f"找不到 ARF 委托文件：{mandate_path}", f"ARF mandate file not found: {mandate_path}"))
@@ -239,35 +263,48 @@ def _price_symbol(ticker: object, currency: object = None) -> str:
 
 
 snapshot_df = data.load_snapshot(as_of)
-if active_mode == "cn_hk_100k":
+snap_fx_rates = extract_snapshot_fx_rates(snapshot_df)
+
+if active_portfolio is not None and active_leg == "China":
     leg_rows = snapshot_df[snapshot_df["leg"] == "China"] if "leg" in snapshot_df.columns else snapshot_df
     if "cohort" in leg_rows.columns:
         leg_rows = leg_rows[leg_rows["cohort"].fillna("core").isin(["core", "newcomer"])]
     leg_rows = leg_rows[leg_rows["ticker"].astype(str).str.endswith((".SH", ".SZ", ".HK"))]
-    start_iso = "2026-12-18"
 else:
     leg_rows = snapshot_df[snapshot_df["leg"] == "US"] if "leg" in snapshot_df.columns else snapshot_df
     if "cohort" in leg_rows.columns:
         leg_rows = leg_rows[leg_rows["cohort"].fillna("core").isin(["core", "newcomer"])]
-    start_iso = "2026-12-18" if active_mode == "us_10k" else replay_window(as_of, days=120)[0]
+
+if active_portfolio is not None:
+    _warmup_start = active_portfolio.inception_date - timedelta(days=3)
+    _rolling_floor = as_of - timedelta(days=365)
+    load_start_dt = max(_warmup_start, _rolling_floor)
+    start_iso = load_start_dt.isoformat()
+    _is_pre_inception = as_of < active_portfolio.inception_date
+else:
+    start_iso = replay_window(as_of, days=120)[0]
+    load_start_dt = date.fromisoformat(start_iso)
+    _is_pre_inception = False
 
 universe = tuple(sorted(leg_rows["ticker"].dropna().unique()))
-load_start_dt = date.fromisoformat(start_iso)
-prices_raw = data.load_price_history(universe, load_start_dt, as_of)
+prices_raw = (
+    data.load_price_history(universe, load_start_dt, as_of)
+    if (not _is_pre_inception and load_start_dt <= as_of)
+    else {}
+)
 
 # Build latest MTM price map for operational portfolios from loaded DuckDB bars.
 _all_book_tickers: tuple[str, ...] = tuple(
-    sorted(
-        {
-            h.ticker
-            for p in (_cio_book_top.portfolios if _cio_book_top is not None else [])
-            for h in p.holdings
-        }
-    )
+    sorted({h.ticker for p in _portfolios_list for h in p.holdings})
+)
+_book_min_start = (
+    min(p.inception_date for p in _portfolios_list) - timedelta(days=3)
+    if _portfolios_list
+    else as_of
 )
 _book_prices = (
-    data.load_price_history(_all_book_tickers, date(2026, 12, 18), as_of)
-    if _all_book_tickers
+    data.load_price_history(_all_book_tickers, _book_min_start, as_of)
+    if (_all_book_tickers and _book_min_start <= as_of)
     else {}
 )
 _latest_price_map: dict[str, tuple[date, float]] = {}
@@ -279,9 +316,14 @@ for _tk, _pf in _book_prices.items():
             _latest_price_map[_tk.upper()] = (pd.Timestamp(_last_row["date"]).date(), float(_c_val))
 
 _mtm_by_id: dict[str, dict] = {}
-if _cio_book_top is not None:
-    for _p in _cio_book_top.portfolios:
-        _mtm_by_id[_p.id] = evaluate_portfolio_mtm(_p, snapshot_df, latest_prices=_latest_price_map)
+for _p in _portfolios_list:
+    _mtm_by_id[_p.id] = evaluate_portfolio_mtm(
+        _p,
+        snapshot_df,
+        latest_prices=_latest_price_map,
+        fx_rates=snap_fx_rates,
+        as_of=as_of,
+    )
 active_mtm = _mtm_by_id.get(active_mode)
 
 prices: dict[str, pd.DataFrame] = {}
@@ -290,7 +332,17 @@ prices: dict[str, pd.DataFrame] = {}
 coverage_ends = [
     frame["date"].max() for frame in prices_raw.values() if not frame.empty
 ]
-if not coverage_ends:
+if _is_pre_inception and active_portfolio is not None:
+    end_iso = as_of.isoformat()
+    st.info(
+        tr(
+            f"所选快照日期 **{as_of}** 早于组合建仓日 **{active_portfolio.inception_date}**；"
+            "以下组合按建仓成本平价展示（浮盈 = 0），回放将在建仓日之后激活。",
+            f"Selected snapshot **{as_of}** precedes portfolio inception **{active_portfolio.inception_date}**; "
+            "positions are held flat at inception cost (P&L = 0). Replay activates on/after inception.",
+        )
+    )
+elif not coverage_ends:
     end_iso = as_of.isoformat()
     if active_mtm is None:
         st.error(
@@ -333,6 +385,7 @@ else:
             prices = normalize_prices_to_currency(
                 prices_raw,
                 target_currency=base_currency,
+                fx_rates=snap_fx_rates,
                 align_dates=align_dates,
             )
             prices[benchmark_ticker] = benchmark
@@ -1082,23 +1135,30 @@ with tab_book:
         _sum_cols = st.columns(len(_mtm_by_id))
         for _scol, (_pid, _mdata) in zip(_sum_cols, _mtm_by_id.items(), strict=False):
             _ms = _mdata["summary"]
+            _label = _ms["name_en"] if _is_en_ui else _ms["name"]
+            _as_of_lbl = (
+                tr("尚未建仓（按成本计）", "Pre-inception (at cost)")
+                if _ms.get("pre_inception")
+                else f"{_ms['as_of_date']}"
+            )
             _scol.metric(
-                _ms["name"],
+                _label,
                 f"{_ms['currency_symbol']}{_ms['nav']:,.2f}",
                 f"{_ms['unrealized_pnl']:+,.2f} ({_ms['total_return_pct']:+.2%})",
                 help=tr(
-                    f"初始 {_ms['currency_symbol']}{_ms['initial_capital']:,.0f} · 现金 {_ms['currency_symbol']}{_ms['cash_reserve']:,.2f} · 最新估值日 {_ms['as_of_date']}",
-                    f"Initial {_ms['currency_symbol']}{_ms['initial_capital']:,.0f} · Cash {_ms['currency_symbol']}{_ms['cash_reserve']:,.2f} · As of {_ms['as_of_date']}",
+                    f"初始 {_ms['currency_symbol']}{_ms['initial_capital']:,.0f} · 现金 {_ms['currency_symbol']}{_ms['cash_reserve']:,.2f} · 估值日 {_as_of_lbl}",
+                    f"Initial {_ms['currency_symbol']}{_ms['initial_capital']:,.0f} · Cash {_ms['currency_symbol']}{_ms['cash_reserve']:,.2f} · As of {_as_of_lbl}",
                 ),
             )
         if active_mtm is not None:
             _pos = active_mtm["positions"].copy()
             if not _pos.empty:
                 _ms = active_mtm["summary"]
+                _active_label = _ms["name_en"] if _is_en_ui else _ms["name"]
                 st.markdown(
                     tr(
-                        f"##### 📑 当前选中组合明细 · **{_ms['name']}**（建仓日 {_ms['inception_date']}）",
-                        f"##### 📑 Selected Operational Ledger · **{_ms['name']}** (Inception {_ms['inception_date']})",
+                        f"##### 📑 当前选中组合明细 · **{_active_label}**（建仓日 {_ms['inception_date']}）",
+                        f"##### 📑 Selected Operational Ledger · **{_active_label}** (Inception {_ms['inception_date']})",
                     )
                 )
                 _disp = pd.DataFrame({
@@ -1227,13 +1287,14 @@ with tab_scorecard:
                 use_container_width=True,
                 hide_index=True,
             )
+        _pnl_col = f"P&L ({_sym.strip()})"
         with col_strat:
             st.markdown(tr("##### 💼 策略 Pod 盈亏归因 (Strategy Attribution)", "##### 💼 Strategy Pod P&L Attribution"))
             strategy_score = pd.DataFrame([
                 {
                     "Strategy": row.name,
                     "Periods": row.n_periods,
-                    "P&L ($)": row.pnl,
+                    _pnl_col: row.pnl,
                     "Return": row.return_pct,
                     "Win Rate": row.win_rate,
                     "Max DD": row.max_drawdown_pct,
@@ -1242,7 +1303,7 @@ with tab_scorecard:
             ])
             st.dataframe(
                 strategy_score.style.format({
-                    "P&L ($)": "{:,.0f}", "Return": "{:+.2%}",
+                    _pnl_col: "{:,.0f}", "Return": "{:+.2%}",
                     "Win Rate": "{:.1%}", "Max DD": "{:.2%}",
                 }, na_rep="—"),
                 use_container_width=True,
@@ -1361,10 +1422,12 @@ with tab_control:
 
     with act_col3:
         st.markdown(tr("#### 📈 3. 重新回放", "#### 📈 3. Re-run Replay"))
+        _leg_label_zh = "中国 A+H" if active_leg == "China" else "美股"
+        _leg_label_en = "China A+HK" if active_leg == "China" else "US"
         st.caption(
             tr(
-                f"窗口 {start_iso} → {end_iso}，{len(universe)} 只美股 AI 标的。",
-                f"Window {start_iso} → {end_iso}, {len(universe)} US AI names.",
+                f"窗口 {start_iso} → {end_iso}，{len(universe)} 只{_leg_label_zh} AI 标的。",
+                f"Window {start_iso} → {end_iso}, {len(universe)} {_leg_label_en} AI names.",
             )
         )
         if st.button(tr("🚀 重新运行回放", "🚀 Re-run Replay"), use_container_width=True, disabled=halted):

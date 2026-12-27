@@ -18,6 +18,14 @@ from typing import Any
 
 import pandas as pd
 
+from arf.fetchers.fx import (
+    DEFAULT_CHF,
+    DEFAULT_CNY,
+    DEFAULT_DKK,
+    DEFAULT_EUR,
+    DEFAULT_GBP,
+    DEFAULT_HKD,
+)
 from arf.fund import (
     ALPHA_MODEL_REGISTRY,
     Fund,
@@ -49,11 +57,12 @@ LAYER_LABELS_EN = {
 
 _DEFAULT_FX_PER_USD: dict[str, float] = {
     "USD": 1.0,
-    "CNY": 6.7034,
-    "HKD": 7.8352,
-    "EUR": 0.92,
-    "CHF": 0.88,
-    "GBP": 0.79,
+    "CNY": DEFAULT_CNY,
+    "HKD": DEFAULT_HKD,
+    "EUR": DEFAULT_EUR,
+    "CHF": DEFAULT_CHF,
+    "DKK": DEFAULT_DKK,
+    "GBP": DEFAULT_GBP,
 }
 
 _CURRENCY_SYMBOLS: dict[str, str] = {
@@ -96,14 +105,19 @@ def normalize_prices_to_currency(
     target_currency: str = "USD",
     fx_rates: dict[str, float] | None = None,
     align_dates: list[date] | None = None,
+    max_ffill_days: int = 3,
 ) -> dict[str, pd.DataFrame]:
     """Scale OHLC price frames into *target_currency* and optionally align holiday gaps.
 
     When *align_dates* is provided (e.g. benchmark trading sessions), each frame is
-    forward-filled strictly from prior closes (``<= session``, zero look-ahead) so
-    cross-exchange holidays (e.g. HK closed on Dec 25 while SSE is open) do not
-    break ``arf.fund`` exact-session marking.
+    forward-filled strictly from prior closes (``<= session``, zero look-ahead) up to
+    *max_ffill_days* consecutive sessions so short cross-exchange holidays (e.g. HK
+    closed on Dec 25 while SSE is open) bridge cleanly without fabricating flat prices
+    for longer suspensions (停牌), delistings, or failed fetches.
     """
+    if max_ffill_days < 0:
+        raise ValueError("max_ffill_days must be >= 0")
+
     rates = dict(_DEFAULT_FX_PER_USD)
     if fx_rates:
         for ccy, rate in fx_rates.items():
@@ -135,16 +149,23 @@ def normalize_prices_to_currency(
             valid_dates = [d for d in align_sorted if d >= first_dt]
             if valid_dates:
                 df = df.set_index("date").reindex(sorted(set(df["date"]).union(valid_dates)))
-                # Strictly forward-fill from prior trading days only (zero look-ahead)
-                if "close" in df.columns:
-                    df["close"] = df["close"].ffill()
+                # Strictly forward-fill from prior trading days only, bounded to
+                # short cross-exchange holidays (zero look-ahead; longer gaps stay missing).
+                if "close" in df.columns and max_ffill_days > 0:
+                    df["close"] = df["close"].ffill(limit=max_ffill_days)
                 for col in ("open", "high", "low"):
                     if col in df.columns:
-                        df[col] = df[col].ffill().fillna(df["close"])
+                        if max_ffill_days > 0:
+                            df[col] = df[col].ffill(limit=max_ffill_days)
+                        if "close" in df.columns:
+                            df[col] = df[col].fillna(df["close"])
                 if "volume" in df.columns:
                     df["volume"] = df["volume"].fillna(0)
                 df["ticker"] = ticker
-                df = df.loc[df.index.isin(valid_dates)].reset_index().rename(columns={"index": "date"})
+                df = df.loc[df.index.isin(valid_dates)]
+                if "close" in df.columns:
+                    df = df.dropna(subset=["close"])
+                df = df.reset_index().rename(columns={"index": "date"})
 
         out[ticker] = df.reset_index(drop=True)
     return out
@@ -217,7 +238,7 @@ class PreloadedDataClient:
 class CockpitState:
     """Everything the page renders, derived from one replay."""
 
-    kpis: dict[str, float | int | None]
+    kpis: dict[str, float | int | str | None]
     positions: pd.DataFrame
     layer_exposure: pd.DataFrame
     staged_orders: pd.DataFrame
