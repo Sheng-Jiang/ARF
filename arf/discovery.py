@@ -18,12 +18,13 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
+from math import isfinite
 from typing import Any
 
 import pandas as pd
 
 from arf.config import UniverseEntry, active_pool_id
-from arf.db import expire_stale_hotspots, upsert_pool_changes, upsert_universe_dynamic
+from arf.db import append_pool_changes, expire_stale_hotspots, upsert_universe_dynamic
 from arf.fetchers.proxy import use_china_proxy
 from arf.pool import MAX_HOTSPOTS_PER_LEG, MAX_NEWCOMERS_PER_LEG
 
@@ -63,6 +64,15 @@ class DiscoveredCandidate:
     policy_premium: bool = False
 
 
+def _finite_float(val: object) -> float | None:
+    """Convert *val* to a finite float, returning ``None`` for NaN/missing/non-numeric."""
+    num = pd.to_numeric(val, errors="coerce")
+    if pd.isna(num):
+        return None
+    f = float(num)
+    return f if isfinite(f) else None
+
+
 def normalize_ticker_for_leg(raw: str, leg: str) -> str:
     """Normalize a raw ticker into ARF's canonical format (.SH / .SZ / 4-digit .HK / US)."""
     t = raw.strip().upper()
@@ -77,7 +87,8 @@ def normalize_ticker_for_leg(raw: str, leg: str) -> str:
             code = t[:-3].lstrip("0") or "0"
             return f"{code.zfill(4)}.HK"
         if t.isdigit() and len(t) <= 5:
-            return f"{t.zfill(4)}.HK"
+            code = t.lstrip("0") or "0"
+            return f"{code.zfill(4)}.HK"
     return t
 
 
@@ -201,8 +212,10 @@ def discover_a_share_hotspots(
                         tk = normalize_ticker_for_leg(raw_code, "China")
                         if tk in existing_upper:
                             continue
-                        amt = float(pd.to_numeric(r[amt_col], errors="coerce") or 0.0)
-                        pct = float(pd.to_numeric(r[pct_col], errors="coerce") or 0.0) if pct_col else 0.0
+                        amt = _finite_float(r[amt_col])
+                        pct = _finite_float(r[pct_col]) if pct_col else 0.0
+                        if amt is None or pct is None:
+                            continue
                         if amt < 1e9 or pct < 0.0:  # >= ¥1B daily turnover & positive momentum
                             continue
                         rows.append({
@@ -283,9 +296,11 @@ def discover_hk_hotspots(
                     continue
                 if not any(kw in name.upper() for kw in _HK_AI_KEYWORDS):
                     continue
-                amt = float(pd.to_numeric(r.get("成交额"), errors="coerce") or 0.0)
-                price = float(pd.to_numeric(r.get("最新价"), errors="coerce") or 0.0)
-                pct = float(pd.to_numeric(r.get("涨跌幅"), errors="coerce") or 0.0)
+                amt = _finite_float(r.get("成交额"))
+                price = _finite_float(r.get("最新价"))
+                pct = _finite_float(r.get("涨跌幅"))
+                if amt is None or price is None or pct is None:
+                    continue
                 if amt < 2e8 or price < 1.0 or pct < 0.0:  # >= HK$200M turnover
                     continue
                 rows.append({
@@ -392,6 +407,7 @@ def discover_us_hotspots_and_ipos(
         log.warning("Gemini IPO/hotspot discovery failed: %s", exc)
         return []
 
+    valid_preipo_stubs = {e.ticker.strip().upper() for e in preipo_entries}
     candidates: list[DiscoveredCandidate] = []
     seen: set[str] = set()
     for item in raw_items:
@@ -410,8 +426,23 @@ def discover_us_hotspots_and_ipos(
             continue
 
         replaces = item.get("replaces_ticker")
-        replaces_val = str(replaces).strip().upper() if replaces else None
-        source_val = "ipo_graduation" if replaces_val or item.get("source") == "ipo_graduation" else "market_hotspot"
+        raw_replaces = str(replaces).strip().upper() if replaces else None
+        if raw_replaces and raw_replaces not in valid_preipo_stubs:
+            log.warning(
+                "Discovery ignoring invalid replaces_ticker=%r for %s (not a current Pre-IPO stub)",
+                raw_replaces,
+                tk,
+            )
+            replaces_val = None
+        else:
+            replaces_val = raw_replaces
+        source_val = (
+            "ipo_graduation"
+            if replaces_val or item.get("source") == "ipo_graduation"
+            else "market_hotspot"
+        )
+        if source_val != "ipo_graduation":
+            replaces_val = None
         cohort_val = "newcomer" if source_val == "ipo_graduation" else str(item.get("cohort") or "hotspot")
         if cohort_val not in ("newcomer", "hotspot"):
             cohort_val = "hotspot"
@@ -471,10 +502,12 @@ def run_auto_discovery(
     expired = expire_stale_hotspots(conn, as_of)
     pool_id = active_pool_id(universe) or f"{as_of.year}-{as_of.month:02d}"
 
-    active_tickers = {
+    # Dedupe against ALL existing US/China universe entries (including watch)
+    # so scanners never hijack watchlist names into the hotspot lane.
+    existing_public_tickers = {
         e.ticker.strip().upper()
         for e in universe
-        if e.leg in ("US", "China") and e.cohort in ("core", "newcomer", "hotspot")
+        if e.leg in ("US", "China")
     }
     preipo_entries = [e for e in universe if e.leg == "Pre-IPO"]
     newcomer_counts = {
@@ -487,9 +520,9 @@ def run_auto_discovery(
     }
 
     all_candidates: list[DiscoveredCandidate] = []
-    all_candidates.extend(discover_us_hotspots_and_ipos(preipo_entries, active_tickers, as_of))
-    all_candidates.extend(discover_a_share_hotspots(active_tickers, as_of))
-    all_candidates.extend(discover_hk_hotspots(active_tickers, as_of))
+    all_candidates.extend(discover_us_hotspots_and_ipos(preipo_entries, existing_public_tickers, as_of))
+    all_candidates.extend(discover_a_share_hotspots(existing_public_tickers, as_of))
+    all_candidates.extend(discover_hk_hotspots(existing_public_tickers, as_of))
 
     to_persist: list[dict[str, Any]] = []
     changes: list[dict[str, Any]] = []
@@ -500,7 +533,7 @@ def run_auto_discovery(
 
     for cand in all_candidates:
         tk = cand.ticker.strip().upper()
-        if not tk or tk in active_tickers or tk in seen_new:
+        if not tk or tk in existing_public_tickers or tk in seen_new:
             continue
         if cand.leg not in ("US", "China"):
             continue
@@ -548,7 +581,7 @@ def run_auto_discovery(
 
     if to_persist:
         upsert_universe_dynamic(conn, to_persist)
-        upsert_pool_changes(conn, f"{pool_id}-auto", changes)
+        append_pool_changes(conn, pool_id, changes)
         log.info(
             "Auto-discovery persisted %d entries (%d graduations, %d hotspots); expired %d",
             len(to_persist), len(graduations), len(hotspots), expired,

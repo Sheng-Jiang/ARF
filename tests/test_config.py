@@ -301,5 +301,21 @@ def test_load_universe_merges_dynamic_overlays_and_replaces_preipo(tmp_path: Pat
         after_tickers = {e.ticker for e in after}
         assert "OAI" in after_tickers
         assert "300999.SZ" not in after_tickers
+
+        # Defense-in-depth: replaces_ticker may NEVER remove a public core stock.
+        upsert_universe_dynamic(conn, [
+            {
+                "ticker": "FAKE",
+                "name": "Fake Co",
+                "leg": "US",
+                "cohort": "hotspot",
+                "pool": "2027-01",
+                "replaces_ticker": "NVDA",
+                "source": "market_hotspot",
+                "active": True,
+            }
+        ])
+        safe_merged = {e.ticker for e in load_universe(UNIVERSE_PATH, conn=conn, as_of=date(2027, 1, 5))}
+        assert "NVDA" in safe_merged
     finally:
         conn.close()

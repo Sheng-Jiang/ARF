@@ -111,6 +111,7 @@ _GENERIC_NAME_TOKENS = {
     "platform", "platforms", "plc", "power", "research", "robotics",
     "semiconductor", "semiconductors", "serve", "services", "solutions",
     "super", "system", "systems", "tech", "technologies", "technology", "the",
+    "threads",
 }
 
 # Theme keywords are matched with an optional plural so "data centers",
@@ -233,9 +234,10 @@ class NewsClassifier:
             "cohere": ("COHERE", "L4"),
         }
         self._ticker_map.update(custom_aliases)
-        # "now" is ServiceNow's ticker but also an everyday word; matching it
-        # bare tagged unrelated tech headlines. "servicenow" remains an alias.
+        # "now" and "ant" are everyday words / collisions ("Ant Group");
+        # "servicenow" and "anthropic" remain explicit aliases.
         self._ticker_map.pop("now", None)
+        self._ticker_map.pop("ant", None)
 
     def classify(self, title: str, summary: str = "", url: str = "") -> dict[str, Any]:
         """Classify article into tickers, layers, themes, and sentiment."""

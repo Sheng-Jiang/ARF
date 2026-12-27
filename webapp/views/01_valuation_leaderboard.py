@@ -204,11 +204,15 @@ def render_pool() -> None:
         .pivot(index="leg", columns="cohort", values="count")
         .fillna(0)
     )
-    for col in ("core", "newcomer"):
+    for col in ("core", "newcomer", "hotspot"):
         if col not in summary.columns:
             summary[col] = 0
-    summary_display = summary[["core", "newcomer"]].astype(int).rename(
-        columns={"core": tr("核心", "Core"), "newcomer": tr("新秀", "Newcomer")}
+    summary_display = summary[["core", "newcomer", "hotspot"]].astype(int).rename(
+        columns={
+            "core": tr("核心", "Core"),
+            "newcomer": tr("新秀", "Newcomer"),
+            "hotspot": tr("热点", "Hotspot"),
+        }
     )
     summary_display.index.name = tr("板块", "Leg")
     st.dataframe(summary_display, use_container_width=True)

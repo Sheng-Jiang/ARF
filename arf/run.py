@@ -191,29 +191,30 @@ def _build_scoring_df(
 
 
 def _archive_active_pools(conn, universe: list[UniverseEntry]) -> None:
-    """Record the active quarter's pool membership (idempotent, per pool_id).
+    """Record only the active pool's membership (never rewrite historical pools).
 
-    Runs at the end of every pipeline so the 组合管理 page has the quarterly
-    roster (pool_membership) even before the first rotation executes —
-    rotations extend the same table with their own pool ids. Watchlist and
-    Pre-IPO observation entries (pool=None) are excluded.
+    Runs at the end of every pipeline so the 组合管理 page has the active
+    monthly roster (pool_membership) even before the first rotation executes.
+    Watchlist and Pre-IPO observation entries (pool=None) are excluded.
     """
+    from arf.config import active_pool_id
     from arf.db import upsert_pool_membership
 
-    active_pools = {e.pool for e in universe if e.pool}
-    for pool_id in active_pools:
-        membership = [
-            {
-                "ticker": e.ticker,
-                "leg": e.leg,
-                "cohort": e.cohort,
-                "listed_at": e.listed_at,
-                "reason": "pipeline archive",
-            }
-            for e in universe
-            if e.pool == pool_id
-        ]
-        upsert_pool_membership(conn, pool_id, membership)
+    pool_id = active_pool_id(universe)
+    if not pool_id:
+        return
+    membership = [
+        {
+            "ticker": e.ticker,
+            "leg": e.leg,
+            "cohort": e.cohort,
+            "listed_at": e.listed_at,
+            "reason": "pipeline archive",
+        }
+        for e in universe
+        if e.pool == pool_id
+    ]
+    upsert_pool_membership(conn, pool_id, membership)
 
 
 def _maybe_generate_gemini_summaries(

@@ -518,3 +518,19 @@ class TestSyncFinancialPress:
         assert df.iloc[0]["article_id"] == "recent"
         conn.close()
 
+
+def test_classifier_guards_ant_and_threads_ambiguity():
+    clf = NewsClassifier()
+    ant_group = clf.classify("Ant Group files for Hong Kong IPO")
+    assert "ANT" not in ant_group["tickers"]
+
+    threads_app = clf.classify("Meta's Threads app tops download charts")
+    assert "688795.SH" not in threads_app["tickers"]
+    assert "META" in threads_app["tickers"]
+
+    anthropic = clf.classify("Anthropic launches new Claude model")
+    assert "ANT" in anthropic["tickers"]
+
+    moore = clf.classify("Moore Threads unveils new domestic AI GPU")
+    assert "688795.SH" in moore["tickers"]
+

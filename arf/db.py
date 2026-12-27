@@ -1200,7 +1200,7 @@ def upsert_pool_changes(
     """Record the in/out swaps of one rotation (replace per pool_id).
 
     Each change dict must have keys: ticker, direction ('in'|'out'),
-    cohort, reason. Used by the rotation stage to audit every quarterly swap.
+    cohort, reason. Used by the rotation stage to audit every monthly swap.
     """
     applied = generated_at or datetime.now(UTC).replace(tzinfo=None)
     conn.execute("DELETE FROM pool_changes WHERE pool_id = ?", [pool_id])
@@ -1223,6 +1223,42 @@ def upsert_pool_changes(
         ],
     )
     conn.commit()
+
+
+def append_pool_changes(
+    conn: duckdb.DuckDBPyConnection,
+    pool_id: str,
+    changes: list[dict],
+    generated_at: datetime | None = None,
+) -> None:
+    """Append discovery/audit entries to ``pool_changes`` without wiping existing rows."""
+    if not changes:
+        return
+    applied = generated_at or datetime.now(UTC).replace(tzinfo=None)
+    existing = {
+        (str(r[0]).upper(), str(r[1]), str(r[2]))
+        for r in conn.execute(
+            "SELECT ticker, direction, cohort FROM pool_changes WHERE pool_id = ?",
+            [pool_id],
+        ).fetchall()
+    }
+    rows = []
+    for c in changes:
+        tk = str(c["ticker"]).strip().upper()
+        direction = str(c["direction"])
+        cohort = str(c.get("cohort") or "")
+        key = (tk, direction, cohort)
+        if key in existing:
+            continue
+        existing.add(key)
+        rows.append((pool_id, tk, direction, c.get("cohort"), c.get("reason", ""), applied))
+    if rows:
+        conn.executemany(
+            "INSERT INTO pool_changes (pool_id, ticker, direction, cohort, reason, "
+            "applied_at) VALUES (?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        conn.commit()
 
 
 def query_pool_changes(

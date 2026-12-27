@@ -22,6 +22,8 @@ def test_normalize_ticker_for_leg():
     assert normalize_ticker_for_leg("300308", "China") == "300308.SZ"
     assert normalize_ticker_for_leg("6082.HK", "China") == "6082.HK"
     assert normalize_ticker_for_leg("00700.HK", "China") == "0700.HK"
+    assert normalize_ticker_for_leg("00700", "China") == "0700.HK"
+    assert normalize_ticker_for_leg("06082", "China") == "6082.HK"
     assert normalize_ticker_for_leg("ant", "US") == "ANT"
 
 
@@ -135,7 +137,78 @@ def test_run_auto_discovery_graduates_preipo_and_enforces_caps(tmp_path):
     assert pd.isna(dyn.loc["OAI", "expires_at"])
     assert pd.Timestamp(dyn.loc["HOT1", "expires_at"]).date() == date(2027, 2, 25)
 
-    changes = query_pool_changes(conn, "2027-01-auto")
+    changes = query_pool_changes(conn, "2027-01")
     assert set(changes["ticker"]) == {"OAI", "HOT1"}
     conn.close()
+
+
+def test_discovery_rejects_nan_rows_watch_dupes_and_invalid_replaces(tmp_path):
+    from arf.db import upsert_pool_changes
+    from arf.discovery import (
+        discover_a_share_hotspots,
+        discover_hk_hotspots,
+        discover_us_hotspots_and_ipos,
+    )
+
+    as_of = date(2026, 12, 27)
+    # 1. NaN turnover/pct cells must be rejected (never bypass `<` filter)
+    bad_a = pd.DataFrame([{"代码": "300999", "名称": "BadA", "成交额": "-", "涨跌幅": 5.0}])
+    bad_hk = pd.DataFrame([{"代码": "00700", "名称": "AI Tech", "成交额": float("nan"), "最新价": 300.0, "涨跌幅": 2.0}])
+    fake_ak = MagicMock()
+    fake_ak.stock_board_concept_cons_em.return_value = bad_a
+    fake_ak.stock_hk_spot_em.return_value = bad_hk
+    with patch.dict("sys.modules", {"akshare": fake_ak}):
+        assert discover_a_share_hotspots(set(), as_of) == []
+        assert discover_hk_hotspots(set(), as_of) == []
+
+    # 2. Hallucinated replaces_ticker="NVDA" from Gemini must be stripped to None
+    fake_resp = MagicMock()
+    fake_resp.text = (
+        '[{"ticker":"XYZ","name":"XYZ AI","leg":"US","cohort":"hotspot",'
+        '"replaces_ticker":"NVDA","source":"ipo_graduation","rationale":"bogus"}]'
+    )
+    fake_genai_client = MagicMock()
+    fake_genai_client.models.generate_content.return_value = fake_resp
+    with (
+        patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+        patch("google.genai.Client", return_value=fake_genai_client),
+        patch(
+            "arf.discovery.verify_candidate_ticker",
+            return_value={"ticker": "XYZ", "name": "XYZ AI", "exchange": "NMS", "market_cap": 5e9, "avg_daily_turnover": 50e6},
+        ),
+    ):
+        cands = discover_us_hotspots_and_ipos(
+            [UniverseEntry(ticker="OPENAI", name="OpenAI", leg="Pre-IPO", cohort="watch", pool=None)],
+            set(),
+            as_of,
+        )
+    assert len(cands) == 1
+    assert cands[0].replaces_ticker is None
+
+    # 3. Watchlist tickers (GEV) are deduped; discovery appends under real pool_id without wiping rotation rows.
+    conn = init_db(tmp_path / "disc2.db")
+    try:
+        upsert_pool_changes(conn, "2027-01", [{"ticker": "CSCO", "direction": "out", "cohort": "core", "reason": "monthly rotation"}])
+        univ = [
+            UniverseEntry(ticker="NVDA", name="NVIDIA", leg="US", cohort="core", pool="2027-01"),
+            UniverseEntry(ticker="GEV", name="GE Vernova", leg="US", cohort="watch", pool=None),
+            UniverseEntry(ticker="OPENAI", name="OpenAI", leg="Pre-IPO", cohort="watch", pool=None),
+        ]
+        with (
+            patch(
+                "arf.discovery.discover_us_hotspots_and_ipos",
+                return_value=[
+                    DiscoveredCandidate(ticker="GEV", name="GE Vernova", leg="US", cohort="hotspot"),
+                    DiscoveredCandidate(ticker="NEWHOT", name="New Hot", leg="US", cohort="hotspot"),
+                ],
+            ),
+            patch("arf.discovery.discover_a_share_hotspots", return_value=[]),
+            patch("arf.discovery.discover_hk_hotspots", return_value=[]),
+        ):
+            summary = run_auto_discovery(conn, univ, as_of)
+        assert summary["added"] == ["NEWHOT"]
+        changes = query_pool_changes(conn, "2027-01")
+        assert set(changes["ticker"]) == {"CSCO", "NEWHOT"}
+    finally:
+        conn.close()
 

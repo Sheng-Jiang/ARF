@@ -106,7 +106,8 @@ def load_universe(
     order: list[str] = []
     for entry in entries:
         tk = entry.ticker.strip().upper()
-        if tk in replaced:
+        # Defense-in-depth: only Pre-IPO stubs may be dropped by replaces_ticker.
+        if entry.leg == "Pre-IPO" and tk in replaced:
             continue
         if tk not in by_ticker:
             by_ticker[tk] = entry

@@ -172,3 +172,22 @@ class TestRenderMarkdownCohort:
         md = render_markdown(_make_cohort_df(), as_of=date(2026, 8, 9))
         assert "Europe" not in md
         assert "Bubble Thermometer Summary" in md
+
+
+def test_render_markdown_includes_hotspot_section():
+    df = pd.DataFrame([
+        {
+            "ticker": "NVDA", "name": "NVIDIA", "leg": "US", "layer": "L2", "cohort": "core",
+            "price": 145.0, "market_cap_usd": 3.5e12, "e_score": 90.0, "v_score": 30.0,
+            "arf": 50.0, "decile": 5, "froth_flag": False, "roe": 1.1, "ps_ratio": 10.0,
+        },
+        {
+            "ticker": "HOT1", "name": "Hot AI", "leg": "US", "layer": "L4", "cohort": "hotspot",
+            "price": 80.0, "market_cap_usd": 10e9, "e_score": 85.0, "v_score": 80.0,
+            "arf": 100.0, "decile": None, "froth_flag": False, "roe": 0.1, "ps_ratio": 20.0,
+        },
+    ])
+    md = render_markdown(df, date(2026, 12, 27))
+    assert "热点 1" in md
+    assert "## US Leg — 市场热点 (Hotspots)" in md
+    assert "HOT1" in md
