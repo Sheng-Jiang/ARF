@@ -9,7 +9,7 @@
 # Edit shares, cost bases, cash reserves, or custom kill_conditions anytime.
 
 schema_version: 1
-updated_at: "2026-12-27"
+updated_at: "2026-12-28"
 
 portfolios:
   - id: cn_hk_100k
@@ -19,7 +19,8 @@ portfolios:
     currency: CNY
     inception_date: "2026-12-21"
     initial_capital: 100000.0
-    cash_reserve: 6307.74
+    cash_reserve: 6031.74
+    realized_pnl: -1136.00
     benchmark: "510300.SH"
     mandate_path: "config/mandate_cn_hk.yaml"
     holdings:
@@ -55,14 +56,14 @@ portfolios:
         currency: CNY
         cost_fx_rate: 1.0
         thesis: "AI server PCB compounder; G1-G4 PASSED, blend +0.230, ROE 31.5%, fPE 23.5."
-      - ticker: "688008.SH"
+      - ticker: "688825.SH"
         leg: China
         weight_target: 0.12
-        shares: 80
-        cost_basis: 147.40
+        shares: 300
+        cost_basis: 36.44
         currency: CNY
         cost_fx_rate: 1.0
-        thesis: "DDR5 / PCIe retimer AI interconnect silicon; E=84.4, ROE 18.5%, G1-G4 PASSED."
+        thesis: "Week-1 rotation (2026-12-28): CXMT domestic DRAM/HBM chokepoint (L2); ROE 84.2%, fPE 18.0x, P/S 8.4x, ARF 16.7; diversifies away from US-hyperscaler optical cluster."
       - ticker: "0700.HK"
         leg: China
         weight_target: 0.15
@@ -71,6 +72,24 @@ portfolios:
         currency: HKD
         cost_fx_rate: 0.85555
         thesis: "HKEX L5 cash-compounder ecosystem anchor (HKD->CNY inception FX 0.85555)."
+    trade_log:
+      - trade_date: "2026-12-28"
+        action: SELL
+        ticker: "688008.SH"
+        shares: 80
+        price: 133.20
+        currency: CNY
+        fx_rate: 1.0
+        realized_pnl: -1136.00
+        rationale: "Week-1 IC rotation: exit Montage (-9.6% vs cost 147.40) to fund CXMT domestic memory chokepoint and trim US-export interconnect beta."
+      - trade_date: "2026-12-28"
+        action: BUY
+        ticker: "688825.SH"
+        shares: 300
+        price: 36.44
+        currency: CNY
+        fx_rate: 1.0
+        rationale: "Week-1 IC rotation: initiate CXMT (长鑫存储) at verified Dec-28 close ¥36.44 (~12% weight); L2 sovereign DRAM/HBM monopoly, ROE 84.2%, fPE 18.0x."
 
   - id: us_10k
     name: "美股 AI 复利组合 ($10K)"
@@ -176,5 +195,11 @@ watchlist:
   - ticker: CRWV
     leg: US
     thesis: "S-Flag solvency stress canary for leveraged neocloud debt/RVG exposure."
+  - ticker: ANT
+    leg: US
+    thesis: "Frontier L4 foundation model leader (2026 IPO); watch for post-IPO P/S compression below 30x."
+  - ticker: SPCX
+    leg: US
+    thesis: "Orbital compute & Starlink infrastructure monopoly (2026 IPO); watch for post-IPO price discovery & FCF ramp."
 
 default_shocks: {}

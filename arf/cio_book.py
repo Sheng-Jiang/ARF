@@ -67,6 +67,65 @@ class BookHolding(BaseModel):
         return value.strip().upper()
 
 
+class BookTrade(BaseModel):
+    """One executed trade entry in an operational portfolio ledger.
+
+    Currency basis:
+    - ``price`` is quoted in ``currency`` (the trade's trading currency).
+    - ``fx_rate`` converts ``currency`` -> portfolio base currency (required
+      when cross-currency; defaults to ``1.0`` when same currency).
+    - ``cost_fx_rate`` optionally captures the original holding's cost FX
+      multiplier for cross-currency SELL trades so pre-trade reverse-replay
+      reconstructs exact local cost basis.
+    - ``realized_pnl`` is denominated in the **portfolio base currency**
+      (required on SELL, forbidden on BUY).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    trade_date: date
+    action: Literal["BUY", "SELL"]
+    ticker: str = Field(min_length=1)
+    shares: float = Field(gt=0.0)
+    price: float = Field(gt=0.0)
+    currency: str = "USD"
+    fx_rate: float | None = Field(
+        default=None,
+        gt=0.0,
+        description="Execution multiplier converting trade currency -> portfolio base currency.",
+    )
+    cost_fx_rate: float | None = Field(
+        default=None,
+        gt=0.0,
+        description="Original holding cost FX multiplier for cross-currency SELL reverse-replay.",
+    )
+    realized_pnl: float | None = Field(
+        default=None,
+        description="Realized P&L in portfolio base currency (required on SELL, forbidden on BUY).",
+    )
+    rationale: str = ""
+
+    @field_validator("trade_date", mode="before")
+    @classmethod
+    def _parse_trade_date(cls, value: object) -> date:
+        if isinstance(value, date):
+            return value
+        return date.fromisoformat(str(value))
+
+    @field_validator("ticker", "currency")
+    @classmethod
+    def _normalize_upper(cls, value: str) -> str:
+        return value.strip().upper()
+
+    @model_validator(mode="after")
+    def _validate_trade_semantics(self) -> BookTrade:
+        if self.action == "SELL" and self.realized_pnl is None:
+            raise ValueError("SELL trade must specify realized_pnl (in portfolio base currency)")
+        if self.action == "BUY" and self.realized_pnl is not None:
+            raise ValueError("BUY trade must not specify realized_pnl")
+        return self
+
+
 class PortfolioBook(BaseModel):
     """One operational portfolio ledger (e.g. China A+HK ¥100K, US $10K)."""
 
@@ -80,9 +139,11 @@ class PortfolioBook(BaseModel):
     inception_date: date
     initial_capital: float = Field(gt=0.0)
     cash_reserve: float = Field(default=0.0, ge=0.0)
+    realized_pnl: float = 0.0
     benchmark: str = Field(min_length=1)
     mandate_path: str | None = None
     holdings: list[BookHolding] = Field(default_factory=list)
+    trade_log: list[BookTrade] = Field(default_factory=list)
 
     @field_validator("inception_date", mode="before")
     @classmethod
@@ -94,6 +155,7 @@ class PortfolioBook(BaseModel):
     @model_validator(mode="after")
     def _validate_holdings_for_ledger(self) -> PortfolioBook:
         base_ccy = self.currency.strip().upper()
+        total_cost_base = 0.0
         for h in self.holdings:
             if h.shares is None or h.shares <= 0:
                 raise ValueError(
@@ -109,6 +171,46 @@ class PortfolioBook(BaseModel):
                     f"portfolio {self.id!r} holding {h.ticker} ({holding_ccy}->{base_ccy}): "
                     "cost_fx_rate is required for cross-currency holdings"
                 )
+            entry_fx = 1.0 if holding_ccy == base_ccy else float(h.cost_fx_rate)
+            total_cost_base += float(h.shares) * float(h.cost_basis) * entry_fx
+
+        for t in self.trade_log:
+            if t.trade_date < self.inception_date:
+                raise ValueError(
+                    f"portfolio {self.id!r} trade {t.ticker} ({t.trade_date}): "
+                    f"trade_date cannot precede inception_date ({self.inception_date})"
+                )
+            trade_ccy = _infer_currency(t.ticker, t.currency)
+            if trade_ccy != base_ccy and (t.fx_rate is None or t.fx_rate <= 0):
+                raise ValueError(
+                    f"portfolio {self.id!r} trade {t.ticker} ({trade_ccy}->{base_ccy}): "
+                    "fx_rate is required for cross-currency trades"
+                )
+            if trade_ccy == base_ccy and t.fx_rate is not None and abs(t.fx_rate - 1.0) > 1e-6:
+                raise ValueError(
+                    f"portfolio {self.id!r} trade {t.ticker}: "
+                    "same-currency trade fx_rate must be 1.0"
+                )
+
+        logged_realized = sum(
+            float(t.realized_pnl)
+            for t in self.trade_log
+            if t.action == "SELL" and t.realized_pnl is not None
+        )
+        if abs(self.realized_pnl - logged_realized) > 0.05:
+            raise ValueError(
+                f"portfolio {self.id!r}: realized_pnl ({self.realized_pnl:.2f}) "
+                f"does not match sum of SELL trade_log entries ({logged_realized:.2f})"
+            )
+
+        expected_capital = self.initial_capital + self.realized_pnl
+        actual_capital = total_cost_base + self.cash_reserve
+        if abs(actual_capital - expected_capital) > 0.10:
+            raise ValueError(
+                f"portfolio {self.id!r}: cost_invested ({total_cost_base:.2f}) + "
+                f"cash_reserve ({self.cash_reserve:.2f}) = {actual_capital:.2f} != "
+                f"initial_capital + realized_pnl ({expected_capital:.2f})"
+            )
         return self
 
 
@@ -258,6 +360,93 @@ def extract_snapshot_fx_rates(snapshot_df: pd.DataFrame) -> dict[str, float]:
     return {**_FALLBACK_FX_PER_USD, **_extract_observed_fx_rates(snapshot_df)}
 
 
+def _reconstruct_ledger_as_of(
+    portfolio: PortfolioBook,
+    as_of: date | None,
+) -> tuple[list[BookHolding], float, float, list[BookTrade]]:
+    """Reverse-replay trades after *as_of* to reconstruct the point-in-time book.
+
+    Returns ``(holdings, cash_reserve, realized_pnl, visible_trades)`` matching
+    the ledger state at the close of *as_of* without mutating *portfolio*.
+    """
+    if as_of is None or not any(t.trade_date > as_of for t in portfolio.trade_log):
+        return (
+            list(portfolio.holdings),
+            float(portfolio.cash_reserve),
+            float(portfolio.realized_pnl),
+            list(portfolio.trade_log),
+        )
+
+    base_ccy = portfolio.currency.upper()
+    by_ticker: dict[str, BookHolding] = {
+        h.ticker.strip().upper(): h.model_copy(deep=True)
+        for h in portfolio.holdings
+    }
+    cash = float(portfolio.cash_reserve)
+    realized = float(portfolio.realized_pnl)
+
+    future_trades = [
+        (idx, t) for idx, t in enumerate(portfolio.trade_log) if t.trade_date > as_of
+    ]
+    for _, t in sorted(future_trades, key=lambda pair: (pair[1].trade_date, pair[0]), reverse=True):
+        ticker = t.ticker.strip().upper()
+        trade_ccy = _infer_currency(ticker, t.currency)
+        trade_fx = 1.0 if trade_ccy == base_ccy else float(t.fx_rate or 1.0)
+        proceeds_base = float(t.shares) * float(t.price) * trade_fx
+
+        if t.action == "BUY":
+            cash += proceeds_base
+            if ticker in by_ticker:
+                cur = by_ticker[ticker]
+                cur_shares = float(cur.shares or 0.0)
+                rem_shares = cur_shares - float(t.shares)
+                if rem_shares <= 1e-9:
+                    del by_ticker[ticker]
+                else:
+                    cur_ccy = _infer_currency(cur.ticker, cur.currency)
+                    cur_fx = 1.0 if cur_ccy == base_ccy else float(cur.cost_fx_rate or 1.0)
+                    pre_cost_base = cur_shares * float(cur.cost_basis or 0.0) * cur_fx - proceeds_base
+                    cur.shares = rem_shares
+                    cur.cost_basis = max(pre_cost_base / (rem_shares * cur_fx), 1e-6)
+        else:
+            sell_realized = float(t.realized_pnl or 0.0)
+            cash -= proceeds_base
+            realized -= sell_realized
+            restored_cost_base = proceeds_base - sell_realized
+            restored_fx = (
+                1.0
+                if trade_ccy == base_ccy
+                else float(t.cost_fx_rate if t.cost_fx_rate is not None else trade_fx)
+            )
+            restored_cost_basis = max(restored_cost_base / (float(t.shares) * restored_fx), 1e-6)
+            if ticker in by_ticker:
+                cur = by_ticker[ticker]
+                cur_shares = float(cur.shares or 0.0)
+                cur_ccy = _infer_currency(cur.ticker, cur.currency)
+                cur_fx = 1.0 if cur_ccy == base_ccy else float(cur.cost_fx_rate or 1.0)
+                new_shares = cur_shares + float(t.shares)
+                new_cost_base = cur_shares * float(cur.cost_basis or 0.0) * cur_fx + restored_cost_base
+                cur.shares = new_shares
+                cur.cost_basis = max(new_cost_base / (new_shares * cur_fx), 1e-6)
+            else:
+                by_ticker[ticker] = BookHolding(
+                    ticker=ticker,
+                    leg=portfolio.leg,
+                    shares=float(t.shares),
+                    cost_basis=restored_cost_basis,
+                    currency=trade_ccy,
+                    cost_fx_rate=restored_fx,
+                    thesis=t.rationale,
+                )
+
+    if abs(cash) < 1e-6:
+        cash = 0.0
+    if abs(realized) < 1e-6:
+        realized = 0.0
+    effective_trades = [t for t in portfolio.trade_log if t.trade_date <= as_of]
+    return list(by_ticker.values()), cash, realized, effective_trades
+
+
 def evaluate_portfolio_mtm(
     portfolio: PortfolioBook,
     snapshot_df: pd.DataFrame,
@@ -268,9 +457,10 @@ def evaluate_portfolio_mtm(
 ) -> dict[str, Any]:
     """Compute mark-to-market ledger and NAV summary for one operational PortfolioBook.
 
-    If *as_of* (or the snapshot date) precedes ``portfolio.inception_date``, positions
-    are held flat at inception cost (``pre_inception=True``, zero P&L) so historical
-    snapshots never pair Dec-21 cost bases with earlier market prices.
+    Trades with ``trade_date > as_of`` are reverse-replayed so historical snapshots
+    reflect the exact point-in-time holdings, cash, and realized P&L. If *as_of*
+    (or the snapshot date) precedes ``portfolio.inception_date``, positions are
+    held flat at inception cost (``pre_inception=True``, zero P&L).
     """
     observed_rates: dict[str, float] = {"USD": 1.0}
     observed_rates.update(_extract_observed_fx_rates(snapshot_df))
@@ -298,13 +488,17 @@ def evaluate_portfolio_mtm(
         resolved_as_of is not None and resolved_as_of < portfolio.inception_date
     )
 
+    effective_holdings, effective_cash, effective_realized, effective_trades = (
+        _reconstruct_ledger_as_of(portfolio, resolved_as_of)
+    )
+
     base_ccy = portfolio.currency.upper()
     rows: list[dict[str, Any]] = []
     total_cost_base = 0.0
     total_mv_base = 0.0
     max_live_date: date | None = None if pre_inception else resolved_as_of
 
-    for h in portfolio.holdings:
+    for h in effective_holdings:
         t = h.ticker.strip().upper()
         s_row = snap_by_ticker.get(t, {})
         holding_ccy = _infer_currency(t, h.currency or (s_row.get("currency") if pd.notna(s_row.get("currency")) else None))
@@ -376,17 +570,26 @@ def evaluate_portfolio_mtm(
             "thesis": h.thesis,
         })
 
-    nav = total_mv_base + portfolio.cash_reserve
+    nav = total_mv_base + effective_cash
+    if pre_inception:
+        realized_pnl_out = 0.0
+        open_unrealized_pnl = 0.0
+        total_pnl = 0.0
+        total_return_pct = 0.0
+    else:
+        realized_pnl_out = effective_realized
+        open_unrealized_pnl = total_mv_base - total_cost_base
+        total_pnl = nav - portfolio.initial_capital
+        total_return_pct = (
+            total_pnl / portfolio.initial_capital if portfolio.initial_capital > 0 else 0.0
+        )
+
     for row in rows:
         row["weight_pct"] = round(row["market_value_base"] / nav, 6) if nav > 0 else 0.0
 
-    unrealized_pnl = 0.0 if pre_inception else (nav - portfolio.initial_capital)
-    total_return_pct = (
-        unrealized_pnl / portfolio.initial_capital if portfolio.initial_capital > 0 else 0.0
-    )
-
     return {
         "positions": pd.DataFrame(rows),
+        "trade_log": effective_trades,
         "summary": {
             "portfolio_id": portfolio.id,
             "name": portfolio.name,
@@ -397,14 +600,17 @@ def evaluate_portfolio_mtm(
             "inception_date": portfolio.inception_date,
             "pre_inception": pre_inception,
             "initial_capital": round(portfolio.initial_capital, 2),
-            "cash_reserve": round(portfolio.cash_reserve, 2),
+            "cash_reserve": round(effective_cash, 2),
             "cost_invested": round(total_cost_base, 2),
             "market_value": round(total_mv_base, 2),
             "nav": round(nav, 2),
-            "unrealized_pnl": round(unrealized_pnl, 2),
+            "unrealized_pnl": round(open_unrealized_pnl, 2),
+            "total_pnl": round(total_pnl, 2),
+            "realized_pnl": round(realized_pnl_out, 2),
+            "open_unrealized_pnl": round(open_unrealized_pnl, 2),
             "total_return_pct": round(total_return_pct, 6),
             "invested_pct": round(total_mv_base / nav, 6) if nav > 0 else 0.0,
-            "cash_pct": round(portfolio.cash_reserve / nav, 6) if nav > 0 else 0.0,
+            "cash_pct": round(effective_cash / nav, 6) if nav > 0 else 0.0,
             "as_of_date": max_live_date,
         },
     }

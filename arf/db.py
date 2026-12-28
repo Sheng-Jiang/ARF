@@ -300,6 +300,9 @@ CREATE TABLE IF NOT EXISTS portfolio_mtm_history (
     market_value      DOUBLE,
     nav               DOUBLE    NOT NULL,
     unrealized_pnl    DOUBLE,
+    realized_pnl      DOUBLE,
+    open_unrealized_pnl DOUBLE,
+    total_pnl         DOUBLE,
     total_return_pct  DOUBLE,
     invested_pct      DOUBLE,
     benchmark         TEXT,
@@ -322,6 +325,9 @@ _PORTFOLIO_MTM_HISTORY_COLUMNS = (
     "market_value",
     "nav",
     "unrealized_pnl",
+    "realized_pnl",
+    "open_unrealized_pnl",
+    "total_pnl",
     "total_return_pct",
     "invested_pct",
     "benchmark",
@@ -642,6 +648,11 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
     },
     "investment_theses": {
         "idr_id": "TEXT",
+    },
+    "portfolio_mtm_history": {
+        "realized_pnl": "DOUBLE",
+        "open_unrealized_pnl": "DOUBLE",
+        "total_pnl": "DOUBLE",
     },
 }
 
@@ -2245,7 +2256,10 @@ def upsert_portfolio_mtm_history(
             summary.get("cost_invested"),
             summary.get("market_value"),
             float(summary["nav"]),
-            summary.get("unrealized_pnl"),
+            summary.get("open_unrealized_pnl", summary.get("unrealized_pnl")),
+            summary.get("realized_pnl", 0.0),
+            summary.get("open_unrealized_pnl", summary.get("unrealized_pnl")),
+            summary.get("total_pnl", summary.get("unrealized_pnl")),
             summary.get("total_return_pct"),
             summary.get("invested_pct"),
             benchmark,
