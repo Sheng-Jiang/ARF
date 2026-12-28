@@ -823,21 +823,11 @@ with tab_barometer:
         )
     )
 
-    import yaml
-    from pydantic import ValidationError
+    from arf.cio_book import book_held_tickers, resolve_cio_book_path
 
-    from arf.cio_book import book_held_tickers, load_cio_book, resolve_cio_book_path
-
-    cio_book = None
-    try:
-        cio_book = load_cio_book()
-    except (ValidationError, ValueError, yaml.YAMLError) as exc:
-        st.warning(
-            tr(
-                f"无法解析 `config/cio_book.yaml`（已回退至无持仓簿模式）：{exc}",
-                f"Could not parse `config/cio_book.yaml` (falling back to no-book mode): {exc}",
-            )
-        )
+    # Reuse the book loaded at page top: one GCS generation probe per page load
+    # instead of a second full load; parse errors were already warned about there.
+    cio_book = _cio_book_top
 
     book_held = book_held_tickers(cio_book)
     replay_held: list[str] = []

@@ -733,3 +733,87 @@ def test_local_mode_ignores_gcs(monkeypatch):
     assert book is not None
     assert len(book.portfolios) == 2  # baked default, not the GCS object
     assert resolve_cio_book_path() == DEFAULT_CIO_BOOK_PATH
+
+
+def test_gcs_book_cache_and_paths_are_keyed_by_bucket(tmp_path, monkeypatch):
+    import tempfile
+
+    from arf import storage
+    from tests.gcs_fakes import FakeBucket
+
+    _enter_gcs_mode(monkeypatch)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    buckets = {
+        "bucket-a": FakeBucket(
+            {"config/cio_book.yaml": {"data": _GCS_BOOK_A.encode(), "generation": 1}}
+        ),
+        "bucket-b": FakeBucket(
+            {"config/cio_book.yaml": {"data": _GCS_BOOK_B.encode(), "generation": 1}}
+        ),
+    }
+    monkeypatch.setattr(storage, "_bucket_for", lambda name: buckets[name])
+
+    monkeypatch.setenv("GCS_BUCKET", "bucket-a")
+    book_a = load_cio_book()
+    assert book_a is not None
+    assert book_held_tickers(book_a) == ["NVDA"]
+    path_a = resolve_cio_book_path()
+    assert "bucket-a" in path_a.name
+
+    # Same object name and generation, different bucket -> must not collide.
+    monkeypatch.setenv("GCS_BUCKET", "bucket-b")
+    book_b = load_cio_book()
+    assert book_b is not None
+    assert book_held_tickers(book_b) == ["NVDA", "AMD"]
+    path_b = resolve_cio_book_path()
+    assert "bucket-b" in path_b.name
+    assert path_b != path_a
+
+
+def test_materialized_path_changes_with_generation(tmp_path, monkeypatch):
+    import tempfile
+
+    from tests.gcs_fakes import install_fake_bucket
+
+    _enter_gcs_mode(monkeypatch)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    store = {"config/cio_book.yaml": {"data": _GCS_BOOK_A.encode(), "generation": 1}}
+    install_fake_bucket(monkeypatch, store)
+
+    path_gen1 = resolve_cio_book_path()
+    store["config/cio_book.yaml"] = {"data": _GCS_BOOK_B.encode(), "generation": 2}
+    path_gen2 = resolve_cio_book_path()
+
+    assert path_gen1 != path_gen2
+    assert "gen1" in path_gen1.name and "gen2" in path_gen2.name
+    assert path_gen1.exists() and path_gen2.exists()
+    # Path-keyed caches (e.g. Streamlit _cached_decision_packet) see a new key
+    # and the new rotation behind it.
+    new_book = load_cio_book(path_gen2)
+    assert new_book is not None
+    assert book_held_tickers(new_book) == ["NVDA", "AMD"]
+
+
+def test_transient_gcs_error_serves_last_known_good_book(tmp_path, monkeypatch):
+    import tempfile
+
+    from arf import storage
+    from tests.gcs_fakes import install_fake_bucket
+
+    _enter_gcs_mode(monkeypatch)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    store = {"config/cio_book.yaml": {"data": _GCS_BOOK_A.encode(), "generation": 4}}
+    install_fake_bucket(monkeypatch, store)
+
+    first = load_cio_book()
+    assert first is not None
+    assert book_held_tickers(first) == ["NVDA"]
+
+    def _boom(bucket_name):
+        raise TimeoutError("gcs timeout")
+
+    monkeypatch.setattr(storage, "_bucket_for", _boom)
+    again = load_cio_book()
+    assert again is first  # last-known-good, not the stale baked default
+    assert len(again.portfolios) == 0
+    assert resolve_cio_book_path().exists()

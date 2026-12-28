@@ -296,13 +296,13 @@ def _hmac_put_bytes(
     headers = _hmac_headers("PUT", bucket, clean_name, content_type=content_type)
     if cache_control:
         headers["Cache-Control"] = cache_control
-    resp = requests.put(url, data=data, headers=headers, timeout=60)
-    if resp.status_code in (401, 403):
-        raise RuntimeError(
-            f"GCS PUT {url} denied ({resp.status_code}); check GCS_HMAC_KEY/GCS_HMAC_SECRET"
-        )
-    resp.raise_for_status()
-    return _parse_generation_header(getattr(resp, "headers", None))
+    with requests.put(url, data=data, headers=headers, timeout=60) as resp:
+        if resp.status_code in (401, 403):
+            raise RuntimeError(
+                f"GCS PUT {url} denied ({resp.status_code}); check GCS_HMAC_KEY/GCS_HMAC_SECRET"
+            )
+        resp.raise_for_status()
+        return _parse_generation_header(getattr(resp, "headers", None))
 
 
 def _bucket_for(bucket_name: str):
@@ -437,6 +437,13 @@ def upload_artifact(local_path: Path, object_name: str) -> None:
     log.info("Uploaded %s -> gs://%s/%s", local_path, blob.bucket.name, key)
 
 
+def _is_not_found(exc: Exception) -> bool:
+    return (
+        exc.__class__.__name__ == "NotFound"
+        or getattr(exc, "code", None) == 404
+    )
+
+
 def fetch_object(object_name: str, *, bucket_name: str | None = None) -> GCSObject | None:
     """Fetch a small GCS object into memory.
 
@@ -444,14 +451,18 @@ def fetch_object(object_name: str, *, bucket_name: str | None = None) -> GCSObje
     errors so callers can distinguish "absent" from "unreachable".
     """
     bucket = bucket_name or _get_bucket_name()
+    clean_name = object_name.lstrip("/")
     if _get_hmac_credentials():
-        return _hmac_fetch_bytes(bucket, object_name)
+        return _hmac_fetch_bytes(bucket, clean_name)
 
-    blob = _bucket_for(bucket).blob(object_name)
-    if not blob.exists():
-        return None
-    blob.reload()
-    data = blob.download_as_bytes()
+    blob = _bucket_for(bucket).blob(clean_name)
+    try:
+        blob.reload()
+        data = blob.download_as_bytes()
+    except Exception as exc:
+        if _is_not_found(exc):
+            return None
+        raise
     generation = getattr(blob, "generation", None)
     return GCSObject(
         data=data,
@@ -465,13 +476,17 @@ def get_object_generation(object_name: str, *, bucket_name: str | None = None) -
     Returns ``None`` when the object does not exist.
     """
     bucket = bucket_name or _get_bucket_name()
+    clean_name = object_name.lstrip("/")
     if _get_hmac_credentials():
-        return _hmac_object_generation(bucket, object_name)
+        return _hmac_object_generation(bucket, clean_name)
 
-    blob = _bucket_for(bucket).blob(object_name)
-    if not blob.exists():
-        return None
-    blob.reload()
+    blob = _bucket_for(bucket).blob(clean_name)
+    try:
+        blob.reload()
+    except Exception as exc:
+        if _is_not_found(exc):
+            return None
+        raise
     generation = getattr(blob, "generation", None)
     return int(generation) if generation is not None else None
 
@@ -492,17 +507,20 @@ def upload_bytes(
     as the publish script explicitly target GCS.
     """
     bucket = bucket_name or _get_bucket_name()
+    clean_name = object_name.lstrip("/")
     if _get_hmac_credentials():
-        return _hmac_put_bytes(bucket, object_name, data, content_type, cache_control)
+        return _hmac_put_bytes(bucket, clean_name, data, content_type, cache_control)
 
-    blob = _bucket_for(bucket).blob(object_name)
+    blob = _bucket_for(bucket).blob(clean_name)
     blob.cache_control = cache_control
     blob.upload_from_string(data, content_type=content_type)
     if getattr(blob, "generation", None) is None:
         try:
             blob.reload()
         except Exception:  # noqa: BLE001 — non-fatal refresh after upload
-            log.debug("Could not reload blob generation after upload for %s", object_name)
+            log.debug("Could not reload blob generation after upload for %s", clean_name)
     generation = getattr(blob, "generation", None)
-    log.info("Uploaded %d bytes -> gs://%s/%s (gen=%s)", len(data), bucket, object_name, generation)
+    log.info(
+        "Uploaded %d bytes -> gs://%s/%s (gen=%s)", len(data), bucket, clean_name, generation
+    )
     return int(generation) if generation is not None else None

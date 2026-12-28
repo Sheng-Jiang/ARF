@@ -4,6 +4,12 @@ from __future__ import annotations
 from typing import Any
 
 
+class NotFound(Exception):
+    """Stand-in for google.api_core.exceptions.NotFound (matched by class name)."""
+
+    code = 404
+
+
 class FakeBlob:
     """Minimal stand-in for google.cloud.storage.Blob backed by a dict."""
 
@@ -18,7 +24,7 @@ class FakeBlob:
 
     def reload(self) -> None:
         if self.name not in self._store:
-            raise FileNotFoundError(self.name)
+            raise NotFound(self.name)
         self.generation = self._store[self.name]["generation"]
 
     def download_as_bytes(self) -> bytes:

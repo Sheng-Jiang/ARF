@@ -315,7 +315,7 @@ def test_fetch_object_and_upload_bytes_hmac(monkeypatch):
     mock_put_resp.status_code = 200
     mock_put_resp.headers = {"x-goog-generation": "78"}
     with patch("requests.put") as mock_put:
-        mock_put.return_value = mock_put_resp
+        mock_put.return_value.__enter__.return_value = mock_put_resp
         gen = storage.upload_bytes(
             "config/cio_book.yaml", b"book", content_type="application/yaml"
         )
@@ -353,6 +353,11 @@ def test_fetch_object_upload_bytes_native(monkeypatch):
         data=b"a: 1\n", generation=5
     )
     assert storage.get_object_generation("config/cio_book.yaml") == 5
+    # Leading slash is normalized on both backends.
+    assert storage.get_object_generation("/config/cio_book.yaml") == 5
+    assert storage.fetch_object("/config/cio_book.yaml") == storage.GCSObject(
+        data=b"a: 1\n", generation=5
+    )
     assert storage.fetch_object("missing.yaml") is None
     assert storage.get_object_generation("missing.yaml") is None
 

@@ -53,7 +53,7 @@ def summarize(book: CIOBook) -> str:
 
 
 def is_git_dirty(path: Path) -> bool:
-    """True when *path* has uncommitted changes (or git is unavailable)."""
+    """True when *path* has uncommitted changes; False when clean or git is unavailable."""
     repo_root = Path(__file__).resolve().parents[1]
     try:
         result = subprocess.run(
