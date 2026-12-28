@@ -1,8 +1,5 @@
 # ARF 5-Layer Supply-Chain Investment Philosophy & Monday IC SOP
 
-> [!IMPORTANT]
-> **Standalone Principles Charter:** For the evergreen, shareable reference rules (the 6 Prevailing Principles, 3 Hard Vetoes, case studies, and 1-page pre-trade checklist), see **[ARF_INVESTMENT_PRINCIPLES.md](./ARF_INVESTMENT_PRINCIPLES.md)**.
-
 > **Effective Date:** `2026-12-28`  
 > **Scope:** Dual-track operational portfolios (`cn_hk_100k` ¥100K China A+HK & `us_10k` \$10K US) managed via [config/cio_book.yaml](../config/cio_book.yaml)
 
@@ -10,20 +7,66 @@
 
 ## 1. North Star & Edge — Why We Don't Echo Consensus
 
-Most AI investors trade **headlines**: model demos, consensus price targets, or crowded narrative winners priced for perfection. ARF trades the **balance sheet of the physical AI stack** — combining physical bottleneck exposure, strictly segregated US (`10%` WACC) and China A+HK (`12%` WACC) pools, and quantitative rankings gated by non-negotiable qualitative vetoes.
+Most AI investors trade **headlines**: model demos, consensus price targets, or crowded narrative winners priced for perfection. ARF trades the **balance sheet of the physical AI stack**.
+
+Our structural edge rests on three pillars:
+
+1. **5-Layer Physical Balance-Sheet Discipline:** Anchor capital in physical bottlenecks where hyperscaler capex turns directly into high-ROE free cash flow (energy, cooling, foundry, HBM/DRAM, GPU/ASIC, optical/PCB interconnect), rather than paying speculative multiples for undifferentiated application stories.
+2. **Dual-Track Cross-Pacific Segregation:** US (`us_10k`, WACC 10%) and China A+HK (`cn_hk_100k`, WACC 12%) operate as strictly independent capital pools with separate policy regimes, currencies, and valuation cycles — never pooled into a single ranking.
+3. **Quant Ranking + Non-Negotiable Hard Vetoes:** Native `ARFModel` + `ARFForecastModel` scores surface candidates systematically, while **Three Hard Vetoes** filter out solvency traps, regulatory/integrity landmines, and story-only froth before a single share is bought.
 
 ---
 
-## 2. The Six Prevailing Principles (Summary)
+## 2. The Six Prevailing Principles
 
-*Full definitions, target weights, case studies (`CRWV`, `APP`, `ANT`, `SPCX`), and the pre-trade gate checklist live in **[ARF_INVESTMENT_PRINCIPLES.md](./ARF_INVESTMENT_PRINCIPLES.md)** so both documents stay free of drift:*
+### Principle 1 — 5-Layer Physical-First Stack Allocation
+Keep portfolio weights disciplined across Jensen Huang's 5-layer cake:
 
-1. **5-Layer Physical-First Stack Allocation:** 60–75% L1–L3 Physical Chokepoints, 20–30% L4–L5 Sovereign Cash-Flow Platforms, 0–10% Satellite/Newcomers.
-2. **High-E, Rational-V ("Buy Bottlenecks, Sell Froth"):** Favor high `E_score` with `D4–D10` valuation discipline; avoid sinking core capital into `D1` froth.
-3. **Sub-Factor Concentration Cap (≤30%):** Cap correlated supply-chain factor exposure (e.g., US-export optical modules) even across distinct tickers.
-4. **Three Hard Vetoes (Quant Never Overrides):** (1) Solvency `S-Flag`, (2) Integrity/Regulatory/Gatekeeper (`APP` vetoed `2026-12-28`), and (3) Story-Only `P/S > 30` with `ROE < WACC` (`ANT`, `SPCX` on Watchlist).
-5. **Anti-Whipsaw Two-Key Exit Rule:** No selling core names on 1-week noise alone — requires a Hard Breach (Key A) or a vetted Two-Key Structural Upgrade (Key B).
-6. **Cross-Pacific Lead-Lag & Dual-Track Independence:** Keep US and China pools segregated while using US capex/policy shifts as leading indicators for Asian supply chains.
+| Stack Sleeve | Target Weight | Role in Portfolio | Representative Names |
+| :--- | :---: | :--- | :--- |
+| **L1–L3 Physical Chokepoints** (Energy/Cooling, Compute/Memory/Foundry, Interconnect/PCB/Optics) | **60–75%** | Primary earnings-compounding engine tied to physical capex scarcity | `NVDA`, `AVGO`, `MU`, `TSM`, `VRT`, `300308.SZ`, `300502.SZ`, `002463.SZ`, `688825.SH` |
+| **L4–L5 Sovereign Cash-Flow Platforms** | **20–30%** | Durable cash-flow ballast with proprietary distribution and captive compute demand | `GOOGL`, `ORCL`, `0700.HK`, `688111.SH` |
+| **Satellite / Newcomers / Frontier** | **0–10%** | Asymmetric optionality after clearing all 3 Hard Vetoes and post-IPO seasoning | Graduated 2026 IPOs & AI biotech watchlist |
+
+### Principle 2 — High-E, Rational-V ("Buy Bottlenecks, Sell Froth")
+- Favor high AI Exposure (`E_score`) paired with rational valuation (`D4–D10`, high ROE, low implied growth gap `g* − consensus`).
+- Treat `D1` froth-flagged names as **trim or watch candidates**, not core capital sinks, unless realized cash-flow compounding consistently outruns valuation stretch.
+- Scoring `E` and `V` separately enforces the core distinction: a great AI company at an absurd multiple is a **bad trade**; a physical chokepoint earning 40–100% ROE at a rational forward P/E is a **compounder**.
+
+### Principle 3 — Sub-Factor Concentration Cap (≤30% per Single Supply-Chain Factor)
+Distinct tickers do not guarantee diversification. Two optical transceiver leaders (`300308.SZ` + `300502.SZ`) or two US-export interconnect names share the same hyperscaler capex, tariff, and positioning factor.
+- **Rule:** Cap correlated sub-factor exposure near **30%**, trimming toward that band whenever an uncorrelated chokepoint clears all vetoes.
+- Balance export-linked supply chains with domestic sovereign chokepoints (e.g., domestic DRAM/HBM memory alongside optical modules).
+
+### Principle 4 — The Three Hard Vetoes (Quantitative Signals Never Override)
+Every new entry or add must clear all three gates. **A failing veto blocks entry regardless of quant rank, ROE, or forward P/E:**
+
+1. **Solvency Veto (`S-Flag`):** Reject leveraged cash-burners with negative/weak interest coverage or extreme `Net Debt / EBITDA`.  
+   - *Canary / Case Study:* **`CRWV` (CoreWeave)** — tracked strictly on the Watchlist as a neocloud debt/RVG solvency stress canary, never eligible for core capital.
+2. **Integrity, Regulatory & Gatekeeper Veto:** Reject companies facing active SEC/regulatory investigations, credible multi-wave short-seller fraud or attribution allegations, or existential single-gatekeeper TOS dependency.  
+   - *Case Study:* **`APP` (AppLovin)** — **hard vetoed on `2026-12-28`** despite top-decile quant metrics (210% ROE, 23x fPE). Active Oct 2025 SEC Cyber & Emerging Technologies investigation into data-collection/TOS practices, four short-seller waves culminating in Culper Research's Dec 8, 2026 report (*"The Pixel Pig Butchers"*), and structural Apple/Google app-store & SDK gatekeeper dependency disqualify it from core compounder capital.
+3. **Story-Only Valuation Veto:** Reject `P/S > 30` with `ROE < WACC` (`10%` US / `12%` China) for core capital.  
+   - *Case Studies:* Hot 2026 mega-IPOs **`ANT` (Anthropic)** and **`SPCX` (SpaceX)** remain on the **Watchlist** until lockup overhang clears, price discovery stabilizes, and either `P/S` compresses below `30x` or ROE exceeds WACC.
+
+### Principle 5 — Anti-Whipsaw Two-Key Exit Rule
+Never sell a core holding on **1-week price noise alone**. Exiting a core position requires either:
+- **Key A (Hard Breach):** A Watchdog kill-condition fires or one of the 3 Hard Vetoes is newly triggered; **OR**
+- **Key B (Two-Key Structural Upgrade):** A replacement candidate (1) clears all 3 Hard Vetoes **and** (2) measurably improves stack balance, ROE/valuation quality, or sub-factor diversification.
+
+### Principle 6 — Cross-Pacific Lead-Lag & Dual-Track Independence
+- Never commingle USD and CNY/HKD rankings or transfer capital across legs to chase whichever market outperformed over a short window.
+- Use **US hyperscaler capex revisions, supply-chain earnings, and sovereign export-control shifts** as leading indicators for Asian interconnect, foundry, PCB, and domestic-substitution memory/equipment cycles.
+
+### One-Page Pre-Trade Gate Checklist
+Complete before approving any buy, add, or rotation:
+
+- [ ] **Veto 1 — Solvency (`S-Flag`):** Positive/healthy interest coverage and manageable `Net Debt / EBITDA` (no `S-Flag` breach).
+- [ ] **Veto 2 — Integrity, Regulatory & Gatekeeper:** No active SEC/regulatory probe, unresolved multi-wave short-seller fraud/attribution claims, or existential single-gatekeeper TOS dependency.
+- [ ] **Veto 3 — Story-Only Valuation:** Not `P/S > 30` with `ROE < WACC` (`10%` US / `12%` China) for core capital.
+- [ ] **Stack Sleeve Fit (Principle 1):** Keeps L1–L3 at 60–75%, L4–L5 at 20–30%, and Satellite at 0–10%.
+- [ ] **Sub-Factor Cap (Principle 3):** Post-trade correlated supply-chain factor exposure remains near/below 30%.
+- [ ] **Two-Key Exit Rule (Principle 5):** If funding via a sell, exit satisfies Key A (Hard Breach) or Key B (Two-Key Structural Upgrade).
+- [ ] **Track Independence (Principle 6):** Trade stays strictly inside its segregated leg (`cn_hk_100k` or `us_10k`) using verified market-close pricing.
 
 ---
 
@@ -44,7 +87,7 @@ Run this lightweight committee routine every **Monday morning** after the Sunday
    - Record trades only at **verified market closes** in [config/cio_book.yaml](../config/cio_book.yaml).
    - Preserve exact capital conservation:  
      `cost_invested + cash_reserve == initial_capital + realized_pnl`
-   - Append `SELL`/`BUY` entries to `trade_log` with rationale, update `docs/ARF_INVESTMENT_PHILOSOPHY.md` Decision Log below, run tests/PR, and deploy post-merge.
+   - Append `SELL`/`BUY` entries to `trade_log` with rationale, update the IC Decision Log below, run tests/PR, and deploy post-merge.
 
 ---
 
