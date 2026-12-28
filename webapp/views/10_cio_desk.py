@@ -104,11 +104,11 @@ try:
         CURRENCY_SYMBOLS as _BOOK_CURRENCY_SYMBOLS,
     )
     from arf.cio_book import (
-        DEFAULT_CIO_BOOK_PATH,
         evaluate_portfolio_mtm,
         extract_snapshot_fx_rates,
         get_portfolio,
         load_cio_book,
+        resolve_cio_book_path,
     )
     from arf.fund import load_spec
 except Exception as exc:  # noqa: BLE001 — the page must explain a broken install
@@ -124,7 +124,7 @@ except Exception as exc:  # noqa: BLE001 — the page must explain a broken inst
 
 _cio_book_top = None
 try:
-    _cio_book_top = load_cio_book(DEFAULT_CIO_BOOK_PATH)
+    _cio_book_top = load_cio_book()
 except (ValidationError, ValueError, yaml.YAMLError) as exc:
     st.warning(
         tr(
@@ -826,11 +826,11 @@ with tab_barometer:
     import yaml
     from pydantic import ValidationError
 
-    from arf.cio_book import DEFAULT_CIO_BOOK_PATH, book_held_tickers, load_cio_book
+    from arf.cio_book import book_held_tickers, load_cio_book, resolve_cio_book_path
 
     cio_book = None
     try:
-        cio_book = load_cio_book(DEFAULT_CIO_BOOK_PATH)
+        cio_book = load_cio_book()
     except (ValidationError, ValueError, yaml.YAMLError) as exc:
         st.warning(
             tr(
@@ -866,7 +866,7 @@ with tab_barometer:
             # Pass book_path with held_tickers=None so custom kill conditions,
             # default shocks, and watchlist canaries all load from the book.
             held_list = None
-            selected_book_path = str(DEFAULT_CIO_BOOK_PATH)
+            selected_book_path = str(resolve_cio_book_path())
             use_default_book = True
             st.caption(
                 tr("当前监控持仓：", "Monitoring holdings: ")

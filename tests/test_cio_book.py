@@ -15,6 +15,8 @@ from arf.cio_book import (
     book_held_tickers,
     book_watch_tickers,
     load_cio_book,
+    reset_cio_book_cache,
+    resolve_cio_book_path,
 )
 from arf.db import init_db, upsert_forecasts, upsert_snapshot
 
@@ -582,3 +584,152 @@ def test_invalid_cio_book_falls_back_gracefully(tmp_path: Path):
     assert pkt.watchdog_alerts == []
     conn.close()
 
+
+
+# ── GCS-backed live CIO book ──────────────────────────────────────────────────
+
+_GCS_BOOK_A = """schema_version: 1
+holdings:
+  - ticker: nvda
+    leg: US
+watchlist:
+  - ticker: rxrx
+    leg: US
+"""
+
+_GCS_BOOK_B = """schema_version: 1
+holdings:
+  - ticker: nvda
+    leg: US
+  - ticker: amd
+    leg: US
+watchlist:
+  - ticker: rxrx
+    leg: US
+"""
+
+
+@pytest.fixture(autouse=True)
+def _clear_gcs_cio_book_cache():
+    reset_cio_book_cache()
+    yield
+    reset_cio_book_cache()
+
+
+def _enter_gcs_mode(monkeypatch):
+    monkeypatch.setenv("DATA_SOURCE", "gcs")
+    monkeypatch.setenv("GCS_BUCKET", "test-bucket")
+    for key in ("OUTPUT_TARGET", "GCS_HMAC_KEY", "GCS_HMAC_SECRET", "CIO_BOOK_GCS_OBJECT"):
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_load_cio_book_prefers_gcs_and_refreshes_on_new_generation(tmp_path, monkeypatch):
+    import tempfile
+
+    from tests.gcs_fakes import install_fake_bucket
+
+    _enter_gcs_mode(monkeypatch)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    store = {"config/cio_book.yaml": {"data": _GCS_BOOK_A.encode(), "generation": 1}}
+    install_fake_bucket(monkeypatch, store)
+
+    book = load_cio_book()
+    assert book is not None
+    assert book_held_tickers(book) == ["NVDA"]
+
+    # Same generation is served from the in-process cache (no re-parse).
+    assert load_cio_book() is book
+
+    # A newly published generation is picked up without restart.
+    store["config/cio_book.yaml"] = {"data": _GCS_BOOK_B.encode(), "generation": 2}
+    book2 = load_cio_book()
+    assert book2 is not None
+    assert book_held_tickers(book2) == ["NVDA", "AMD"]
+
+
+def test_load_cio_book_falls_back_to_baked_when_gcs_object_missing(monkeypatch):
+    from tests.gcs_fakes import install_fake_bucket
+
+    _enter_gcs_mode(monkeypatch)
+    install_fake_bucket(monkeypatch, {})
+    book = load_cio_book()
+    assert book is not None
+    assert len(book.portfolios) == 2
+
+
+def test_load_cio_book_falls_back_when_gcs_object_invalid(monkeypatch):
+    from tests.gcs_fakes import install_fake_bucket
+
+    _enter_gcs_mode(monkeypatch)
+    store = {
+        "config/cio_book.yaml": {
+            "data": b"schema_version: 1\nholdings: [{ticker: nvda, cost_basis: -1}]\n",
+            "generation": 1,
+        }
+    }
+    install_fake_bucket(monkeypatch, store)
+    book = load_cio_book()
+    assert book is not None
+    assert len(book.portfolios) == 2
+
+
+def test_load_cio_book_gcs_unreachable_falls_back(monkeypatch):
+    from arf import storage
+
+    _enter_gcs_mode(monkeypatch)
+
+    def _boom(bucket_name):
+        raise RuntimeError("dns down")
+
+    monkeypatch.setattr(storage, "_bucket_for", _boom)
+    book = load_cio_book()
+    assert book is not None
+    assert len(book.portfolios) == 2
+
+
+def test_explicit_path_bypasses_gcs(tmp_path: Path, monkeypatch):
+    from tests.gcs_fakes import install_fake_bucket
+
+    _enter_gcs_mode(monkeypatch)
+    store = {"config/cio_book.yaml": {"data": _GCS_BOOK_A.encode(), "generation": 1}}
+    install_fake_bucket(monkeypatch, store)
+
+    local = tmp_path / "local_book.yaml"
+    local.write_text(_GCS_BOOK_B, encoding="utf-8")
+    book = load_cio_book(local)
+    assert book is not None
+    assert book_held_tickers(book) == ["NVDA", "AMD"]
+
+
+def test_resolve_cio_book_path_materializes_gcs_object(tmp_path: Path, monkeypatch):
+    import tempfile
+
+    from tests.gcs_fakes import install_fake_bucket
+
+    _enter_gcs_mode(monkeypatch)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    store = {"config/cio_book.yaml": {"data": _GCS_BOOK_A.encode(), "generation": 3}}
+    install_fake_bucket(monkeypatch, store)
+
+    resolved = resolve_cio_book_path()
+    assert resolved != DEFAULT_CIO_BOOK_PATH
+    assert resolved.exists()
+    assert resolved.read_text(encoding="utf-8") == _GCS_BOOK_A
+    # Path-based consumers (e.g. evaluate_thesis_watchdog) see the GCS book.
+    via_path = load_cio_book(resolved)
+    assert via_path is not None
+    assert book_held_tickers(via_path) == ["NVDA"]
+
+
+def test_local_mode_ignores_gcs(monkeypatch):
+    from tests.gcs_fakes import install_fake_bucket
+
+    monkeypatch.setenv("DATA_SOURCE", "local")
+    monkeypatch.delenv("OUTPUT_TARGET", raising=False)
+    store = {"config/cio_book.yaml": {"data": _GCS_BOOK_A.encode(), "generation": 1}}
+    install_fake_bucket(monkeypatch, store)
+
+    book = load_cio_book()
+    assert book is not None
+    assert len(book.portfolios) == 2  # baked default, not the GCS object
+    assert resolve_cio_book_path() == DEFAULT_CIO_BOOK_PATH

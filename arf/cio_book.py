@@ -1,14 +1,25 @@
 """Strict loader and MTM evaluator for dual operational CIO portfolios (config/cio_book.yaml)."""
 from __future__ import annotations
 
+import logging
+import os
+import tempfile
 from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
 import pandas as pd
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
+from arf import storage
 from arf.agent.schemas import KillCondition
 from arf.fetchers.fx import (
     DEFAULT_CHF,
@@ -19,7 +30,16 @@ from arf.fetchers.fx import (
     DEFAULT_HKD,
 )
 
+log = logging.getLogger(__name__)
+
 DEFAULT_CIO_BOOK_PATH = Path(__file__).resolve().parents[1] / "config" / "cio_book.yaml"
+
+# Live copy published to GCS so rotations ship without rebuilding the images.
+# Override the object key with CIO_BOOK_GCS_OBJECT if needed.
+DEFAULT_CIO_BOOK_GCS_OBJECT = "config/cio_book.yaml"
+
+# object_name -> (generation, parsed book, materialized local path)
+_GCS_BOOK_CACHE: dict[str, tuple[int | None, CIOBook, Path]] = {}
 
 CURRENCY_SYMBOLS: dict[str, str] = {
     "USD": "$",
@@ -251,19 +271,126 @@ class CIOBook(BaseModel):
         return date.fromisoformat(str(value))
 
 
-def load_cio_book(path: Path | None = None) -> CIOBook | None:
-    """Load and strictly validate a CIO book YAML file.
+def reset_cio_book_cache() -> None:
+    """Clear the in-process GCS CIO book cache (used by tests)."""
+    _GCS_BOOK_CACHE.clear()
 
-    Returns ``None`` when the file does not exist so callers can fall back cleanly.
+
+def _cio_book_gcs_object() -> str:
+    return (
+        os.getenv("CIO_BOOK_GCS_OBJECT", "").strip() or DEFAULT_CIO_BOOK_GCS_OBJECT
+    )
+
+
+def _materialized_book_path(object_name: str) -> Path:
+    """Local cache file where the GCS book bytes are materialized for path consumers."""
+    safe_name = object_name.strip("/").replace("/", "_")
+    return Path(tempfile.gettempdir()) / f"arf-gcs-cio-book-{safe_name}"
+
+
+def _parse_cio_book_text(text: str, source: str) -> CIOBook:
+    raw = yaml.safe_load(text) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{source}: CIO book must be a YAML mapping")
+    return CIOBook.model_validate(raw)
+
+
+def _load_gcs_cio_book(object_name: str) -> tuple[CIOBook, Path] | None:
+    """Load the CIO book published to GCS, cached per object generation.
+
+    Returns ``(book, materialized_local_path)`` or ``None`` when the object is
+    absent, unreachable, or invalid — callers then fall back to the baked
+    ``config/cio_book.yaml``. Never raises: a broken GCS config must not take
+    down the webapp or pipeline.
     """
-    target = path if path is not None else DEFAULT_CIO_BOOK_PATH
+    try:
+        generation = storage.get_object_generation(object_name)
+        if generation is None:
+            log.info(
+                "CIO book %s not found in GCS — using baked config", object_name
+            )
+            return None
+        cached = _GCS_BOOK_CACHE.get(object_name)
+        if cached is not None and cached[0] == generation and cached[2].exists():
+            return cached[1], cached[2]
+
+        fetched = storage.fetch_object(object_name)
+        if fetched is None:
+            return None
+        book = _parse_cio_book_text(
+            fetched.data.decode("utf-8"), source=f"gs://{object_name}"
+        )
+        local_path = _materialized_book_path(object_name)
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = local_path.with_name(local_path.name + ".part")
+        try:
+            tmp_path.write_bytes(fetched.data)
+            os.replace(tmp_path, local_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        resolved_generation = (
+            fetched.generation if fetched.generation is not None else generation
+        )
+        _GCS_BOOK_CACHE[object_name] = (resolved_generation, book, local_path)
+        log.info("Loaded CIO book from gs://.../%s (gen=%s)", object_name, resolved_generation)
+        return book, local_path
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        log.error(
+            "Invalid CIO book %s in GCS — falling back to baked config: %s",
+            object_name,
+            exc,
+        )
+        return None
+    except Exception as exc:  # noqa: BLE001 — GCS book must never take down the app
+        log.warning(
+            "Could not load CIO book %s from GCS — falling back to baked config: %s",
+            object_name,
+            exc,
+        )
+        return None
+
+
+def resolve_cio_book_path(path: Path | None = None) -> Path:
+    """Return the local file path backing the active CIO book.
+
+    An explicit *path* always wins (CLI overrides, tests). Otherwise, in GCS
+    mode, the published GCS object (if present and valid) is materialized to a
+    local cache file so path-based consumers pick it up; if not, the baked
+    ``config/cio_book.yaml`` is returned.
+    """
+    if path is not None:
+        return path
+    if storage.is_gcs_mode():
+        loaded = _load_gcs_cio_book(_cio_book_gcs_object())
+        if loaded is not None:
+            return loaded[1]
+    return DEFAULT_CIO_BOOK_PATH
+
+
+def load_cio_book(path: Path | None = None) -> CIOBook | None:
+    """Load and strictly validate the CIO book.
+
+    Resolution order:
+    1. an explicit *path* (bypasses GCS);
+    2. in GCS mode, the published GCS object ``CIO_BOOK_GCS_OBJECT`` (default
+       ``config/cio_book.yaml``), cached per object generation so a new
+       rotation is picked up without restarting or redeploying;
+    3. the baked ``config/cio_book.yaml`` fallback.
+
+    Returns ``None`` when the resolved file does not exist so callers can fall
+    back cleanly.
+    """
+    if path is None and storage.is_gcs_mode():
+        loaded = _load_gcs_cio_book(_cio_book_gcs_object())
+        if loaded is not None:
+            return loaded[0]
+        target = DEFAULT_CIO_BOOK_PATH
+    else:
+        target = path if path is not None else DEFAULT_CIO_BOOK_PATH
     if not target.exists():
         return None
-    with target.open(encoding="utf-8") as handle:
-        raw = yaml.safe_load(handle) or {}
-    if not isinstance(raw, dict):
-        raise ValueError(f"{target}: CIO book must be a YAML mapping")
-    return CIOBook.model_validate(raw)
+    return _parse_cio_book_text(target.read_text(encoding="utf-8"), source=str(target))
 
 
 def _iter_all_holdings(book: CIOBook) -> list[BookHolding]:

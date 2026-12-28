@@ -286,3 +286,80 @@ def test_hmac_upload_412_raises_without_retry(tmp_path, monkeypatch):
         with pytest.raises(storage.GCSGenerationConflictError, match="generation 55"):
             storage.upload_db(local_db, expected_generation=55)
         assert mock_put.call_count == 1
+
+
+def test_fetch_object_and_upload_bytes_hmac(monkeypatch):
+    monkeypatch.setenv("GCS_BUCKET", "test-bucket")
+    monkeypatch.setenv("GCS_HMAC_KEY", "my-key")
+    monkeypatch.setenv("GCS_HMAC_SECRET", "my-secret")
+
+    mock_get_resp = MagicMock()
+    mock_get_resp.status_code = 200
+    mock_get_resp.content = b"schema_version: 1\n"
+    mock_get_resp.headers = {"x-goog-generation": "77"}
+    with patch("requests.get") as mock_get:
+        mock_get.return_value.__enter__.return_value = mock_get_resp
+        obj = storage.fetch_object("config/cio_book.yaml")
+    assert obj == storage.GCSObject(data=b"schema_version: 1\n", generation=77)
+    assert (
+        mock_get.call_args[0][0]
+        == "https://storage.googleapis.com/test-bucket/config/cio_book.yaml"
+    )
+
+    mock_get_resp.status_code = 404
+    with patch("requests.get") as mock_get:
+        mock_get.return_value.__enter__.return_value = mock_get_resp
+        assert storage.fetch_object("config/cio_book.yaml") is None
+
+    mock_put_resp = MagicMock()
+    mock_put_resp.status_code = 200
+    mock_put_resp.headers = {"x-goog-generation": "78"}
+    with patch("requests.put") as mock_put:
+        mock_put.return_value = mock_put_resp
+        gen = storage.upload_bytes(
+            "config/cio_book.yaml", b"book", content_type="application/yaml"
+        )
+    assert gen == 78
+    kwargs = mock_put.call_args.kwargs
+    assert kwargs["data"] == b"book"
+    assert kwargs["headers"]["Content-Type"] == "application/yaml"
+    assert kwargs["headers"]["Cache-Control"] == "no-store"
+
+
+def test_object_generation_hmac(monkeypatch):
+    monkeypatch.setenv("GCS_BUCKET", "test-bucket")
+    monkeypatch.setenv("GCS_HMAC_KEY", "my-key")
+    monkeypatch.setenv("GCS_HMAC_SECRET", "my-secret")
+
+    head = MagicMock()
+    head.__enter__.return_value.status_code = 200
+    head.__enter__.return_value.headers = {"x-goog-generation": "12"}
+    with patch("requests.head", return_value=head):
+        assert storage.get_object_generation("config/cio_book.yaml") == 12
+
+    head.__enter__.return_value.status_code = 404
+    with patch("requests.head", return_value=head):
+        assert storage.get_object_generation("config/cio_book.yaml") is None
+
+
+def test_fetch_object_upload_bytes_native(monkeypatch):
+    from tests.gcs_fakes import install_fake_bucket
+
+    monkeypatch.setenv("GCS_BUCKET", "test-bucket")
+    store = {"config/cio_book.yaml": {"data": b"a: 1\n", "generation": 5}}
+    install_fake_bucket(monkeypatch, store)
+
+    assert storage.fetch_object("config/cio_book.yaml") == storage.GCSObject(
+        data=b"a: 1\n", generation=5
+    )
+    assert storage.get_object_generation("config/cio_book.yaml") == 5
+    assert storage.fetch_object("missing.yaml") is None
+    assert storage.get_object_generation("missing.yaml") is None
+
+    gen = storage.upload_bytes(
+        "config/cio_book.yaml", b"b: 2\n", content_type="application/yaml"
+    )
+    assert gen == 6
+    assert store["config/cio_book.yaml"]["data"] == b"b: 2\n"
+    assert store["config/cio_book.yaml"]["content_type"] == "application/yaml"
+    assert store["config/cio_book.yaml"]["cache_control"] == "no-store"
