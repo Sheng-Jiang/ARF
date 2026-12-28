@@ -1430,7 +1430,9 @@ class TestDailyMtmStorage:
             summary={
                 "portfolio_id": "cn_hk_100k", "leg": "China", "currency": "CNY",
                 "initial_capital": 100_000.0, "cash_reserve": 6_000.0, "cost_invested": 94_000.0,
-                "market_value": 95_000.0, "nav": 101_000.0, "unrealized_pnl": 1_000.0,
+                "market_value": 95_000.0, "nav": 101_000.0,
+                "open_unrealized_pnl": 2_000.0, "realized_pnl": -1_000.0,
+                "total_pnl": 1_000.0, "unrealized_pnl": 2_000.0,
                 "total_return_pct": 0.01, "invested_pct": 0.9406,
             },
             positions_df=pos_cn, as_of_date=d2,
@@ -1443,6 +1445,10 @@ class TestDailyMtmStorage:
         cn_rows = query_portfolio_mtm_history(conn, "cn_hk_100k")
         assert len(cn_rows) == 2
         assert list(cn_rows["nav"]) == pytest.approx([99_000.0, 101_000.0])
+        assert cn_rows.iloc[1]["unrealized_pnl"] == pytest.approx(2_000.0)
+        assert cn_rows.iloc[1]["open_unrealized_pnl"] == pytest.approx(2_000.0)
+        assert cn_rows.iloc[1]["realized_pnl"] == pytest.approx(-1_000.0)
+        assert cn_rows.iloc[1]["total_pnl"] == pytest.approx(1_000.0)
 
         us_rows = query_portfolio_mtm_history(conn, "us_10k")
         assert len(us_rows) == 1
@@ -1523,6 +1529,44 @@ class TestDailyMtmStorage:
         assert expired == 1
         still_active = query_universe_dynamic(conn, active_only=True)
         assert set(still_active["ticker"]) == {"ANT", "300999.SZ"}
+
+    def test_portfolio_mtm_history_migrates_missing_pnl_columns(self, tmp_path):
+        import duckdb
+
+        from arf.db import init_db
+
+        db_path = tmp_path / "legacy_mtm.db"
+        raw = duckdb.connect(str(db_path))
+        raw.execute(
+            """
+            CREATE TABLE portfolio_mtm_history (
+                portfolio_id TEXT NOT NULL,
+                as_of_date DATE NOT NULL,
+                leg TEXT,
+                currency TEXT NOT NULL,
+                initial_capital DOUBLE,
+                cash_reserve DOUBLE,
+                cost_invested DOUBLE,
+                market_value DOUBLE,
+                nav DOUBLE NOT NULL,
+                unrealized_pnl DOUBLE,
+                total_return_pct DOUBLE,
+                invested_pct DOUBLE,
+                benchmark TEXT,
+                benchmark_close DOUBLE,
+                fx_rates_json TEXT,
+                positions_json TEXT,
+                recorded_at TIMESTAMP NOT NULL,
+                PRIMARY KEY (portfolio_id, as_of_date)
+            )
+            """
+        )
+        raw.close()
+
+        migrated = init_db(db_path)
+        cols = {row[0] for row in migrated.execute("DESCRIBE portfolio_mtm_history").fetchall()}
+        assert {"realized_pnl", "open_unrealized_pnl", "total_pnl"}.issubset(cols)
+        migrated.close()
 
 
 

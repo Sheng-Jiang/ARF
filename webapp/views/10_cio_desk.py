@@ -1172,6 +1172,14 @@ with tab_book:
                 "💼 Operational Portfolio Ledgers (Live MTM)",
             )
         )
+        def _fmt_signed_money(amount: float, symbol: str) -> str:
+            return f"+{symbol}{amount:,.2f}" if amount >= 0 else f"-{symbol}{abs(amount):,.2f}"
+
+        def _fmt_shares(shares: float) -> str:
+            if abs(shares - round(shares)) < 1e-6:
+                return f"{shares:,.0f}"
+            return f"{shares:,.4f}".rstrip("0").rstrip(".")
+
         _sum_cols = st.columns(len(_mtm_by_id))
         for _scol, (_pid, _mdata) in zip(_sum_cols, _mtm_by_id.items(), strict=False):
             _ms = _mdata["summary"]
@@ -1183,28 +1191,29 @@ with tab_book:
             )
             _realized = float(_ms.get("realized_pnl", 0.0) or 0.0)
             _realized_zh = (
-                f" · 已实现 {_ms['currency_symbol']}{_realized:+,.2f}"
+                f" · 已实现 {_fmt_signed_money(_realized, _ms['currency_symbol'])}"
                 if abs(_realized) > 0.005
                 else ""
             )
             _realized_en = (
-                f" · Realized {_ms['currency_symbol']}{_realized:+,.2f}"
+                f" · Realized {_fmt_signed_money(_realized, _ms['currency_symbol'])}"
                 if abs(_realized) > 0.005
                 else ""
             )
+            _total_pnl = float(_ms.get("total_pnl", _ms["unrealized_pnl"]))
             _scol.metric(
                 _label,
                 f"{_ms['currency_symbol']}{_ms['nav']:,.2f}",
-                f"{_ms['unrealized_pnl']:+,.2f} ({_ms['total_return_pct']:+.2%})",
+                f"{_fmt_signed_money(_total_pnl, _ms['currency_symbol'])} ({_ms['total_return_pct']:+.2%})",
                 help=tr(
                     f"初始 {_ms['currency_symbol']}{_ms['initial_capital']:,.0f} · 现金 {_ms['currency_symbol']}{_ms['cash_reserve']:,.2f}{_realized_zh} · 估值日 {_as_of_lbl}",
                     f"Initial {_ms['currency_symbol']}{_ms['initial_capital']:,.0f} · Cash {_ms['currency_symbol']}{_ms['cash_reserve']:,.2f}{_realized_en} · As of {_as_of_lbl}",
                 ),
             )
         if active_mtm is not None:
+            _ms = active_mtm["summary"]
             _pos = active_mtm["positions"].copy()
             if not _pos.empty:
-                _ms = active_mtm["summary"]
                 _active_label = _ms["name_en"] if _is_en_ui else _ms["name"]
                 st.markdown(
                     tr(
@@ -1217,11 +1226,11 @@ with tab_book:
                     tr("公司", "Company"): _pos["name"],
                     tr("层级", "Layer"): _pos["layer"],
                     tr("币种", "Ccy"): _pos["currency"],
-                    tr("持股数", "Shares"): _pos["shares"].map(lambda v: f"{v:,.0f}"),
+                    tr("持股数", "Shares"): _pos["shares"].map(_fmt_shares),
                     tr("建仓均价", "Cost Basis"): _pos["cost_basis"].map(lambda v: f"{v:,.2f}"),
                     tr("最新价", "Live Price"): _pos["live_price"].map(lambda v: f"{v:,.2f}"),
                     tr(f"市值 ({_ms['currency']})", f"Value ({_ms['currency']})"): _pos["market_value_base"].map(lambda v: f"{v:,.2f}"),
-                    tr(f"浮盈 ({_ms['currency']})", f"P&L ({_ms['currency']})"): _pos["pnl_base"].map(lambda v: f"{v:+,.2f}"),
+                    tr(f"浮盈 ({_ms['currency']})", f"P&L ({_ms['currency']})"): _pos["pnl_base"].map(lambda v: _fmt_signed_money(float(v), _ms["currency_symbol"])),
                     tr("收益率", "Return"): _pos["return_pct"].map(lambda v: f"{v:+.2%}"),
                     tr("权重", "Weight"): _pos["weight_pct"].map(lambda v: f"{v:.1%}"),
                     "ARF": _pos["arf"].map(lambda v: f"{v:.1f}" if pd.notna(v) else "—"),
@@ -1233,7 +1242,8 @@ with tab_book:
                 })
                 st.dataframe(_disp, use_container_width=True, hide_index=True)
 
-            if active_portfolio.trade_log:
+            _visible_trades = active_mtm.get("trade_log", [])
+            if _visible_trades:
                 with st.expander(
                     tr("🧾 调仓成交日志 (Trade Log)", "🧾 Rebalance Trade Log"),
                     expanded=False,
@@ -1243,17 +1253,20 @@ with tab_book:
                             tr("日期", "Date"): t.trade_date.isoformat(),
                             tr("方向", "Action"): t.action,
                             tr("代码", "Ticker"): t.ticker,
-                            tr("股数", "Shares"): f"{t.shares:,.0f}",
+                            tr("股数", "Shares"): _fmt_shares(t.shares),
                             tr("成交价", "Price"): f"{t.price:,.2f}",
                             tr("币种", "Ccy"): t.currency,
-                            tr("已实现盈亏", "Realized P&L"): (
-                                f"{t.realized_pnl:+,.2f}"
+                            tr(
+                                f"已实现盈亏 ({_ms['currency']})",
+                                f"Realized P&L ({_ms['currency']})",
+                            ): (
+                                _fmt_signed_money(float(t.realized_pnl), _ms["currency_symbol"])
                                 if t.realized_pnl is not None
                                 else "—"
                             ),
                             tr("逻辑", "Rationale"): t.rationale,
                         }
-                        for t in active_portfolio.trade_log
+                        for t in _visible_trades
                     ]
                     st.dataframe(
                         pd.DataFrame(_tl_rows),

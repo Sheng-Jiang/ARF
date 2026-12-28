@@ -59,11 +59,13 @@ def test_default_cio_book_validates_cleanly():
     assert cn_mtm["summary"]["nav"] == pytest.approx(98_864.00, abs=0.05)
     assert cn_mtm["summary"]["open_unrealized_pnl"] == pytest.approx(0.0, abs=0.05)
     assert cn_mtm["summary"]["realized_pnl"] == pytest.approx(-1136.00, abs=0.01)
-    assert cn_mtm["summary"]["unrealized_pnl"] == pytest.approx(-1136.00, abs=0.05)
+    assert cn_mtm["summary"]["unrealized_pnl"] == pytest.approx(0.0, abs=0.05)
     assert cn_mtm["summary"]["total_pnl"] == pytest.approx(-1136.00, abs=0.05)
+    assert len(cn_mtm["trade_log"]) == 2
     assert us_mtm["summary"]["nav"] == pytest.approx(10_000.00, abs=0.01)
     assert us_mtm["summary"]["realized_pnl"] == pytest.approx(0.0, abs=0.01)
     assert us_mtm["summary"]["unrealized_pnl"] == pytest.approx(0.0, abs=0.01)
+    assert us_mtm["summary"]["total_pnl"] == pytest.approx(0.0, abs=0.01)
 
 
 def test_evaluate_portfolio_mtm_us_only_snapshot_keeps_entry_fx():
@@ -88,10 +90,15 @@ def test_evaluate_portfolio_mtm_us_only_snapshot_keeps_entry_fx():
         }
     ])
     mtm_no_fx = evaluate_portfolio_mtm(cn, us_only_snap)
-    assert mtm_no_fx["summary"]["nav"] == pytest.approx(
-        100_000.00 + cn.realized_pnl, abs=0.05
-    )
+    # 2026-12-24 precedes the 2026-12-28 rotation: reverse-replay restores the inception book.
+    pre_tickers = set(mtm_no_fx["positions"]["ticker"])
+    assert "688008.SH" in pre_tickers
+    assert "688825.SH" not in pre_tickers
+    assert mtm_no_fx["summary"]["cash_reserve"] == pytest.approx(6_307.74, abs=0.05)
+    assert mtm_no_fx["summary"]["realized_pnl"] == pytest.approx(0.0, abs=0.01)
+    assert mtm_no_fx["summary"]["nav"] == pytest.approx(100_000.00, abs=0.05)
     assert mtm_no_fx["summary"]["open_unrealized_pnl"] == pytest.approx(0.0, abs=0.05)
+    assert mtm_no_fx["trade_log"] == []
 
     # Once CNY and HKD FX rates are actually observed, live FX moves are reflected.
     fx_snap = pd.DataFrame([
@@ -107,6 +114,7 @@ def test_evaluate_portfolio_mtm_us_only_snapshot_keeps_entry_fx():
         },
     ])
     mtm_with_fx = evaluate_portfolio_mtm(cn, fx_snap)
+    assert "688008.SH" in set(mtm_with_fx["positions"]["ticker"])
     hk_row = mtm_with_fx["positions"].set_index("ticker").loc["0700.HK"]
     expected_mv = 50 * 349.40 * (6.70 / 7.50)
     assert hk_row["market_value_base"] == pytest.approx(expected_mv, abs=0.05)
@@ -122,7 +130,7 @@ def test_evaluate_portfolio_mtm_hkd_to_cny_and_pnl():
         leg="China",
         currency="CNY",
         inception_date=date(2026, 12, 21),
-        initial_capital=100_000.0,
+        initial_capital=39_750.0,
         cash_reserve=10_000.0,
         benchmark="510300.SH",
         holdings=[
@@ -196,11 +204,11 @@ def test_evaluate_portfolio_mtm_realized_pnl_and_pre_inception():
         currency="CNY",
         inception_date=date(2026, 12, 21),
         initial_capital=100_000.0,
-        cash_reserve=6_000.0,
+        cash_reserve=19_000.0,
         realized_pnl=-1_000.0,
         benchmark="510300.SH",
         holdings=[
-            BookHolding(ticker="688825.SH", shares=2_000, cost_basis=46.5, currency="CNY"),
+            BookHolding(ticker="688825.SH", shares=1_000, cost_basis=80.0, currency="CNY"),
         ],
         trade_log=[
             BookTrade(
@@ -215,34 +223,152 @@ def test_evaluate_portfolio_mtm_realized_pnl_and_pre_inception():
             ),
         ],
     )
-    # Pre-inception snapshot must hold flat at initial_capital with zero realized/open P&L.
+    # Pre-inception snapshot reverse-replays the 2026-12-28 SELL so cash/cost/weights sum to 100%.
     pre_mtm = evaluate_portfolio_mtm(p, pd.DataFrame(), as_of=date(2026, 12, 18))
     assert pre_mtm["summary"]["pre_inception"] is True
     assert pre_mtm["summary"]["nav"] == pytest.approx(100_000.0, abs=0.01)
+    assert pre_mtm["summary"]["cash_reserve"] == pytest.approx(6_000.0, abs=0.01)
+    assert pre_mtm["summary"]["cost_invested"] == pytest.approx(94_000.0, abs=0.01)
+    assert pre_mtm["summary"]["invested_pct"] + pre_mtm["summary"]["cash_pct"] == pytest.approx(
+        1.0, abs=1e-4
+    )
+    assert pre_mtm["positions"]["weight_pct"].sum() + pre_mtm["summary"]["cash_pct"] == pytest.approx(
+        1.0, abs=1e-4
+    )
     assert pre_mtm["summary"]["realized_pnl"] == 0.0
     assert pre_mtm["summary"]["open_unrealized_pnl"] == 0.0
     assert pre_mtm["summary"]["total_pnl"] == 0.0
     assert pre_mtm["summary"]["total_return_pct"] == 0.0
+    assert pre_mtm["trade_log"] == []
 
-    # Post-inception separates open_unrealized_pnl, realized_pnl, and total_pnl cleanly.
+    # Post-inception, pre-trade snapshot restores 688008.SH at its implied cost basis (140.0).
+    pre_trade_mtm = evaluate_portfolio_mtm(p, pd.DataFrame(), as_of=date(2026, 12, 24))
+    assert pre_trade_mtm["summary"]["pre_inception"] is False
+    pre_pos = pre_trade_mtm["positions"].set_index("ticker")
+    assert "688008.SH" in pre_pos.index
+    assert pre_pos.loc["688008.SH", "cost_basis"] == pytest.approx(140.0, abs=0.01)
+    assert pre_trade_mtm["summary"]["cash_reserve"] == pytest.approx(6_000.0, abs=0.01)
+    assert pre_trade_mtm["summary"]["realized_pnl"] == 0.0
+    assert pre_trade_mtm["trade_log"] == []
+
+    # Post-trade snapshot separates open unrealized_pnl, realized_pnl, and total_pnl cleanly.
     post_snap = pd.DataFrame([
         {
             "ticker": "688825.SH", "name": "CXMT", "layer": "L2", "currency": "CNY",
-            "fx_rate_usd": 7.0, "price": 47.5, "arf": 20.0, "decile": 9,
+            "fx_rate_usd": 7.0, "price": 82.0, "arf": 20.0, "decile": 9,
             "froth_flag": False, "solvency_stress_flag": False, "as_of_date": date(2026, 12, 28),
         }
     ])
     post_mtm = evaluate_portfolio_mtm(p, post_snap, as_of=date(2026, 12, 28))
-    # Cost = 93,000; MV = 95,000 (+2,000 open); cash = 6,000 -> NAV = 101,000 (+1,000 total).
+    # Cost = 80,000; MV = 82,000 (+2,000 open); cash = 19,000 -> NAV = 101,000 (+1,000 total).
     assert post_mtm["summary"]["pre_inception"] is False
-    assert post_mtm["summary"]["cost_invested"] == pytest.approx(93_000.0, abs=0.01)
-    assert post_mtm["summary"]["market_value"] == pytest.approx(95_000.0, abs=0.01)
+    assert "688008.SH" not in set(post_mtm["positions"]["ticker"])
+    assert post_mtm["summary"]["cost_invested"] == pytest.approx(80_000.0, abs=0.01)
+    assert post_mtm["summary"]["market_value"] == pytest.approx(82_000.0, abs=0.01)
     assert post_mtm["summary"]["nav"] == pytest.approx(101_000.0, abs=0.01)
     assert post_mtm["summary"]["open_unrealized_pnl"] == pytest.approx(2_000.0, abs=0.01)
+    assert post_mtm["summary"]["unrealized_pnl"] == pytest.approx(2_000.0, abs=0.01)
     assert post_mtm["summary"]["realized_pnl"] == pytest.approx(-1_000.0, abs=0.01)
     assert post_mtm["summary"]["total_pnl"] == pytest.approx(1_000.0, abs=0.01)
-    assert post_mtm["summary"]["unrealized_pnl"] == pytest.approx(1_000.0, abs=0.01)
     assert post_mtm["summary"]["total_return_pct"] == pytest.approx(0.01, abs=1e-6)
+    assert len(post_mtm["trade_log"]) == 1
+
+
+def test_evaluate_portfolio_mtm_default_book_point_in_time_rotation():
+    from arf.cio_book import evaluate_portfolio_mtm, get_portfolio
+
+    book = load_cio_book(DEFAULT_CIO_BOOK_PATH)
+    assert book is not None
+    cn = get_portfolio(book, "cn_hk_100k")
+    assert cn is not None
+
+    # Pre-inception (2026-12-18): inception holdings, weights sum to 100%, no trade log.
+    pre_inc = evaluate_portfolio_mtm(cn, pd.DataFrame(), as_of=date(2026, 12, 18))
+    assert pre_inc["summary"]["pre_inception"] is True
+    assert pre_inc["summary"]["nav"] == pytest.approx(100_000.0, abs=0.05)
+    assert pre_inc["summary"]["invested_pct"] + pre_inc["summary"]["cash_pct"] == pytest.approx(
+        1.0, abs=1e-4
+    )
+    assert "688008.SH" in set(pre_inc["positions"]["ticker"])
+    assert "688825.SH" not in set(pre_inc["positions"]["ticker"])
+    assert pre_inc["trade_log"] == []
+
+    # Post-inception, pre-rotation (2026-12-27): still holds 688008.SH and ¥6,307.74 cash.
+    pre_rot = evaluate_portfolio_mtm(cn, pd.DataFrame(), as_of=date(2026, 12, 27))
+    assert pre_rot["summary"]["pre_inception"] is False
+    assert "688008.SH" in set(pre_rot["positions"]["ticker"])
+    assert "688825.SH" not in set(pre_rot["positions"]["ticker"])
+    assert pre_rot["summary"]["cash_reserve"] == pytest.approx(6_307.74, abs=0.05)
+    assert pre_rot["summary"]["realized_pnl"] == pytest.approx(0.0, abs=0.01)
+    assert pre_rot["summary"]["nav"] == pytest.approx(100_000.0, abs=0.05)
+    assert pre_rot["trade_log"] == []
+
+    # Post-rotation (2026-12-28): holds 688825.SH, ¥6,031.74 cash, -¥1,136.00 realized P&L.
+    post_rot = evaluate_portfolio_mtm(cn, pd.DataFrame(), as_of=date(2026, 12, 28))
+    assert "688825.SH" in set(post_rot["positions"]["ticker"])
+    assert "688008.SH" not in set(post_rot["positions"]["ticker"])
+    assert post_rot["summary"]["cash_reserve"] == pytest.approx(6_031.74, abs=0.05)
+    assert post_rot["summary"]["realized_pnl"] == pytest.approx(-1_136.00, abs=0.01)
+    assert post_rot["summary"]["nav"] == pytest.approx(98_864.00, abs=0.05)
+    assert len(post_rot["trade_log"]) == 2
+
+
+def test_book_trade_and_ledger_invariants():
+    from arf.cio_book import BookHolding, BookTrade, PortfolioBook
+
+    # SELL requires realized_pnl
+    with pytest.raises(ValidationError, match="SELL trade must specify realized_pnl"):
+        BookTrade(
+            trade_date="2026-12-28", action="SELL", ticker="NVDA",
+            shares=1, price=150.0, currency="USD",
+        )
+    # BUY forbids realized_pnl
+    with pytest.raises(ValidationError, match="BUY trade must not specify realized_pnl"):
+        BookTrade(
+            trade_date="2026-12-28", action="BUY", ticker="NVDA",
+            shares=1, price=150.0, currency="USD", realized_pnl=10.0,
+        )
+    # trade_date cannot precede inception_date
+    with pytest.raises(ValidationError, match="precede inception_date"):
+        PortfolioBook(
+            id="t_date", name="T", leg="US", currency="USD",
+            inception_date=date(2026, 12, 21), initial_capital=1_000.0, cash_reserve=1_000.0,
+            benchmark="SPY",
+            trade_log=[
+                BookTrade(
+                    trade_date="2026-12-20", action="BUY", ticker="NVDA",
+                    shares=1, price=150.0, currency="USD",
+                )
+            ],
+        )
+    # Cross-currency trade requires fx_rate
+    with pytest.raises(ValidationError, match="fx_rate is required for cross-currency trades"):
+        PortfolioBook(
+            id="t_fx", name="T", leg="China", currency="CNY",
+            inception_date=date(2026, 12, 21), initial_capital=10_000.0, cash_reserve=10_000.0,
+            benchmark="510300.SH",
+            trade_log=[
+                BookTrade(
+                    trade_date="2026-12-28", action="SELL", ticker="0700.HK",
+                    shares=10, price=350.0, currency="HKD", realized_pnl=0.0,
+                )
+            ],
+        )
+    # Portfolio realized_pnl must match sum of SELL entries in trade_log
+    with pytest.raises(ValidationError, match="does not match sum of SELL trade_log"):
+        PortfolioBook(
+            id="t_rec", name="T", leg="US", currency="USD",
+            inception_date=date(2026, 12, 21), initial_capital=1_000.0, cash_reserve=900.0,
+            realized_pnl=-100.0, benchmark="SPY",
+        )
+    # Capital conservation: cost_invested + cash_reserve == initial_capital + realized_pnl
+    with pytest.raises(ValidationError, match="initial_capital \\+ realized_pnl"):
+        PortfolioBook(
+            id="t_cap", name="T", leg="US", currency="USD",
+            inception_date=date(2026, 12, 21), initial_capital=1_000.0, cash_reserve=500.0,
+            benchmark="SPY",
+            holdings=[BookHolding(ticker="NVDA", shares=2, cost_basis=150.0, currency="USD")],
+        )
 
 
 def test_portfolio_book_rejects_incomplete_or_missing_fx_holdings():
