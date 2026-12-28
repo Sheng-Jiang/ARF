@@ -29,7 +29,13 @@ pytest tests/
 
 # Lint
 ruff check arf/
+
+# Publish a CIO book rotation to GCS (config-only — no image rebuild/redeploy)
+python scripts/publish_cio_book.py --dry-run   # validate + summarize only
+python scripts/publish_cio_book.py             # validate + upload
 ```
+
+**CIO book resolution order** (`arf.cio_book.load_cio_book`): explicit path → GCS object `gs://<GCS_BUCKET>/config/cio_book.yaml` (default; override with `CIO_BOOK_GCS_OBJECT`) in GCS mode, cached per object generation → baked `config/cio_book.yaml` fallback. Git stays the source of truth; commit the rotation, then publish to GCS.
 
 ## Architecture
 

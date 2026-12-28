@@ -985,7 +985,7 @@ def run_daily_mtm(
     from datetime import timedelta
 
     from arf.agent.cio_loop import evaluate_thesis_watchdog
-    from arf.cio_book import DEFAULT_CIO_BOOK_PATH, evaluate_portfolio_mtm, load_cio_book
+    from arf.cio_book import evaluate_portfolio_mtm, load_cio_book, resolve_cio_book_path
     from arf.db import query_latest, upsert_daily_prices, upsert_portfolio_mtm_history
     from arf.fetchers.fx import fetch_observed_fx_rates
     from arf.fetchers.prices import fetch_daily_prices_any
@@ -1024,7 +1024,7 @@ def run_daily_mtm(
             tech_failed = True
             log.exception("Technical pipeline failed in daily-mtm — continuing")
 
-        resolved_book_path = book_path if book_path is not None else DEFAULT_CIO_BOOK_PATH
+        resolved_book_path = book_path if book_path is not None else resolve_cio_book_path()
         book = load_cio_book(resolved_book_path)
         results: dict[str, dict] = {}
         matching_held: list[str] = []

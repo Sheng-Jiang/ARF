@@ -15,6 +15,7 @@ import hmac
 import logging
 import mimetypes
 import os
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -33,6 +34,14 @@ _DOWNLOADED_GENERATIONS: dict[Path, int] = {}
 
 class GCSGenerationConflictError(RuntimeError):
     """Raised when GCS arf.db changed between download and upload (HTTP 412)."""
+
+
+@dataclass(frozen=True)
+class GCSObject:
+    """Raw bytes of a small GCS object plus its generation (for cache busting)."""
+
+    data: bytes
+    generation: int | None
 
 
 def get_downloaded_generation(local_path: Path) -> int | None:
@@ -221,10 +230,89 @@ def _hmac_upload_file(
     return new_gen
 
 
-def _bucket():
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=1, max=8),
+    retry=retry_if_exception_type(requests.RequestException),
+    reraise=True,
+)
+def _hmac_fetch_bytes(bucket: str, object_name: str) -> GCSObject | None:
+    endpoint = os.getenv("GCS_ENDPOINT", DEFAULT_GCS_ENDPOINT).rstrip("/")
+    clean_name = object_name.lstrip("/")
+    url = f"{endpoint}/{bucket}/{clean_name}"
+    headers = _hmac_headers("GET", bucket, clean_name)
+    with requests.get(url, headers=headers, timeout=30) as resp:
+        if resp.status_code == 404:
+            return None
+        if resp.status_code in (401, 403):
+            raise RuntimeError(
+                f"GCS GET {url} denied ({resp.status_code}); check GCS_HMAC_KEY/GCS_HMAC_SECRET"
+            )
+        resp.raise_for_status()
+        return GCSObject(
+            data=resp.content,
+            generation=_parse_generation_header(getattr(resp, "headers", None)),
+        )
+
+
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=1, max=8),
+    retry=retry_if_exception_type(requests.RequestException),
+    reraise=True,
+)
+def _hmac_object_generation(bucket: str, object_name: str) -> int | None:
+    endpoint = os.getenv("GCS_ENDPOINT", DEFAULT_GCS_ENDPOINT).rstrip("/")
+    clean_name = object_name.lstrip("/")
+    url = f"{endpoint}/{bucket}/{clean_name}"
+    headers = _hmac_headers("HEAD", bucket, clean_name)
+    with requests.head(url, headers=headers, timeout=10) as resp:
+        if resp.status_code == 404:
+            return None
+        if resp.status_code in (401, 403):
+            raise RuntimeError(
+                f"GCS HEAD {url} denied ({resp.status_code}); check GCS_HMAC_KEY/GCS_HMAC_SECRET"
+            )
+        resp.raise_for_status()
+        return _parse_generation_header(getattr(resp, "headers", None))
+
+
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=1, max=8),
+    retry=retry_if_exception_type(requests.RequestException),
+    reraise=True,
+)
+def _hmac_put_bytes(
+    bucket: str,
+    object_name: str,
+    data: bytes,
+    content_type: str,
+    cache_control: str,
+) -> int | None:
+    endpoint = os.getenv("GCS_ENDPOINT", DEFAULT_GCS_ENDPOINT).rstrip("/")
+    clean_name = object_name.lstrip("/")
+    url = f"{endpoint}/{bucket}/{clean_name}"
+    headers = _hmac_headers("PUT", bucket, clean_name, content_type=content_type)
+    if cache_control:
+        headers["Cache-Control"] = cache_control
+    with requests.put(url, data=data, headers=headers, timeout=60) as resp:
+        if resp.status_code in (401, 403):
+            raise RuntimeError(
+                f"GCS PUT {url} denied ({resp.status_code}); check GCS_HMAC_KEY/GCS_HMAC_SECRET"
+            )
+        resp.raise_for_status()
+        return _parse_generation_header(getattr(resp, "headers", None))
+
+
+def _bucket_for(bucket_name: str):
     from google.cloud import storage  # type: ignore[import]
-    bucket_name = _get_bucket_name()
     return storage.Client().bucket(bucket_name)
+
+
+def _bucket():
+    bucket_name = _get_bucket_name()
+    return _bucket_for(bucket_name)
 
 
 def download_db_if_present(local_path: Path) -> bool:
@@ -347,3 +435,92 @@ def upload_artifact(local_path: Path, object_name: str) -> None:
     blob = _bucket().blob(key)
     blob.upload_from_filename(str(local_path))
     log.info("Uploaded %s -> gs://%s/%s", local_path, blob.bucket.name, key)
+
+
+def _is_not_found(exc: Exception) -> bool:
+    return (
+        exc.__class__.__name__ == "NotFound"
+        or getattr(exc, "code", None) == 404
+    )
+
+
+def fetch_object(object_name: str, *, bucket_name: str | None = None) -> GCSObject | None:
+    """Fetch a small GCS object into memory.
+
+    Returns ``None`` when the object does not exist. Raises on auth/transport
+    errors so callers can distinguish "absent" from "unreachable".
+    """
+    bucket = bucket_name or _get_bucket_name()
+    clean_name = object_name.lstrip("/")
+    if _get_hmac_credentials():
+        return _hmac_fetch_bytes(bucket, clean_name)
+
+    blob = _bucket_for(bucket).blob(clean_name)
+    try:
+        blob.reload()
+        data = blob.download_as_bytes()
+    except Exception as exc:
+        if _is_not_found(exc):
+            return None
+        raise
+    generation = getattr(blob, "generation", None)
+    return GCSObject(
+        data=data,
+        generation=int(generation) if generation is not None else None,
+    )
+
+
+def get_object_generation(object_name: str, *, bucket_name: str | None = None) -> int | None:
+    """Return the current generation of *object_name* without downloading it.
+
+    Returns ``None`` when the object does not exist.
+    """
+    bucket = bucket_name or _get_bucket_name()
+    clean_name = object_name.lstrip("/")
+    if _get_hmac_credentials():
+        return _hmac_object_generation(bucket, clean_name)
+
+    blob = _bucket_for(bucket).blob(clean_name)
+    try:
+        blob.reload()
+    except Exception as exc:
+        if _is_not_found(exc):
+            return None
+        raise
+    generation = getattr(blob, "generation", None)
+    return int(generation) if generation is not None else None
+
+
+def upload_bytes(
+    object_name: str,
+    data: bytes,
+    *,
+    content_type: str = "application/octet-stream",
+    cache_control: str = "no-store",
+    bucket_name: str | None = None,
+) -> int | None:
+    """Unconditionally upload raw bytes to ``gs://<bucket>/<object_name>``.
+
+    Intended for small config artifacts (e.g. the CIO book) that are published
+    out-of-band without an image rebuild. Returns the new object generation when
+    the backend reports one. Does not check :func:`is_gcs_mode` — callers such
+    as the publish script explicitly target GCS.
+    """
+    bucket = bucket_name or _get_bucket_name()
+    clean_name = object_name.lstrip("/")
+    if _get_hmac_credentials():
+        return _hmac_put_bytes(bucket, clean_name, data, content_type, cache_control)
+
+    blob = _bucket_for(bucket).blob(clean_name)
+    blob.cache_control = cache_control
+    blob.upload_from_string(data, content_type=content_type)
+    if getattr(blob, "generation", None) is None:
+        try:
+            blob.reload()
+        except Exception:  # noqa: BLE001 — non-fatal refresh after upload
+            log.debug("Could not reload blob generation after upload for %s", clean_name)
+    generation = getattr(blob, "generation", None)
+    log.info(
+        "Uploaded %d bytes -> gs://%s/%s (gen=%s)", len(data), bucket, clean_name, generation
+    )
+    return int(generation) if generation is not None else None

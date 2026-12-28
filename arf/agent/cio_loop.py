@@ -798,10 +798,10 @@ def build_cio_decision_packet(
 ) -> CIODecisionPacket:
     """Build the autonomous 5-stage CIO Decision Packet end-to-end."""
     from arf.cio_book import (
-        DEFAULT_CIO_BOOK_PATH,
         book_custom_kills,
         book_held_tickers,
         book_watch_tickers,
+        resolve_cio_book_path,
     )
 
     is_en = lang == "en"
@@ -818,7 +818,7 @@ def build_cio_decision_packet(
     target_book = (
         book_path
         if book_path is not None
-        else (DEFAULT_CIO_BOOK_PATH if use_default_book and DEFAULT_CIO_BOOK_PATH.exists() else None)
+        else (resolve_cio_book_path() if use_default_book else None)
     )
     if target_book is not None:
         book = _safe_load_cio_book(target_book)
