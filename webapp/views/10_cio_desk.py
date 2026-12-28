@@ -1181,13 +1181,24 @@ with tab_book:
                 if _ms.get("pre_inception")
                 else f"{_ms['as_of_date']}"
             )
+            _realized = float(_ms.get("realized_pnl", 0.0) or 0.0)
+            _realized_zh = (
+                f" · 已实现 {_ms['currency_symbol']}{_realized:+,.2f}"
+                if abs(_realized) > 0.005
+                else ""
+            )
+            _realized_en = (
+                f" · Realized {_ms['currency_symbol']}{_realized:+,.2f}"
+                if abs(_realized) > 0.005
+                else ""
+            )
             _scol.metric(
                 _label,
                 f"{_ms['currency_symbol']}{_ms['nav']:,.2f}",
                 f"{_ms['unrealized_pnl']:+,.2f} ({_ms['total_return_pct']:+.2%})",
                 help=tr(
-                    f"初始 {_ms['currency_symbol']}{_ms['initial_capital']:,.0f} · 现金 {_ms['currency_symbol']}{_ms['cash_reserve']:,.2f} · 估值日 {_as_of_lbl}",
-                    f"Initial {_ms['currency_symbol']}{_ms['initial_capital']:,.0f} · Cash {_ms['currency_symbol']}{_ms['cash_reserve']:,.2f} · As of {_as_of_lbl}",
+                    f"初始 {_ms['currency_symbol']}{_ms['initial_capital']:,.0f} · 现金 {_ms['currency_symbol']}{_ms['cash_reserve']:,.2f}{_realized_zh} · 估值日 {_as_of_lbl}",
+                    f"Initial {_ms['currency_symbol']}{_ms['initial_capital']:,.0f} · Cash {_ms['currency_symbol']}{_ms['cash_reserve']:,.2f}{_realized_en} · As of {_as_of_lbl}",
                 ),
             )
         if active_mtm is not None:
@@ -1221,6 +1232,34 @@ with tab_book:
                     ],
                 })
                 st.dataframe(_disp, use_container_width=True, hide_index=True)
+
+            if active_portfolio.trade_log:
+                with st.expander(
+                    tr("🧾 调仓成交日志 (Trade Log)", "🧾 Rebalance Trade Log"),
+                    expanded=False,
+                ):
+                    _tl_rows = [
+                        {
+                            tr("日期", "Date"): t.trade_date.isoformat(),
+                            tr("方向", "Action"): t.action,
+                            tr("代码", "Ticker"): t.ticker,
+                            tr("股数", "Shares"): f"{t.shares:,.0f}",
+                            tr("成交价", "Price"): f"{t.price:,.2f}",
+                            tr("币种", "Ccy"): t.currency,
+                            tr("已实现盈亏", "Realized P&L"): (
+                                f"{t.realized_pnl:+,.2f}"
+                                if t.realized_pnl is not None
+                                else "—"
+                            ),
+                            tr("逻辑", "Rationale"): t.rationale,
+                        }
+                        for t in active_portfolio.trade_log
+                    ]
+                    st.dataframe(
+                        pd.DataFrame(_tl_rows),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
 
             _mtm_hist = data.load_portfolio_mtm_history(
                 active_portfolio.id, end_date=as_of

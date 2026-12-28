@@ -67,6 +67,34 @@ class BookHolding(BaseModel):
         return value.strip().upper()
 
 
+class BookTrade(BaseModel):
+    """One executed trade entry in an operational portfolio ledger."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    trade_date: date
+    action: Literal["BUY", "SELL"]
+    ticker: str = Field(min_length=1)
+    shares: float = Field(gt=0.0)
+    price: float = Field(gt=0.0)
+    currency: str = "USD"
+    fx_rate: float = Field(default=1.0, gt=0.0)
+    realized_pnl: float | None = None
+    rationale: str = ""
+
+    @field_validator("trade_date", mode="before")
+    @classmethod
+    def _parse_trade_date(cls, value: object) -> date:
+        if isinstance(value, date):
+            return value
+        return date.fromisoformat(str(value))
+
+    @field_validator("ticker", "currency")
+    @classmethod
+    def _normalize_upper(cls, value: str) -> str:
+        return value.strip().upper()
+
+
 class PortfolioBook(BaseModel):
     """One operational portfolio ledger (e.g. China A+HK ¥100K, US $10K)."""
 
@@ -80,9 +108,11 @@ class PortfolioBook(BaseModel):
     inception_date: date
     initial_capital: float = Field(gt=0.0)
     cash_reserve: float = Field(default=0.0, ge=0.0)
+    realized_pnl: float = 0.0
     benchmark: str = Field(min_length=1)
     mandate_path: str | None = None
     holdings: list[BookHolding] = Field(default_factory=list)
+    trade_log: list[BookTrade] = Field(default_factory=list)
 
     @field_validator("inception_date", mode="before")
     @classmethod
@@ -376,14 +406,23 @@ def evaluate_portfolio_mtm(
             "thesis": h.thesis,
         })
 
-    nav = total_mv_base + portfolio.cash_reserve
+    if pre_inception:
+        nav = portfolio.initial_capital
+        realized_pnl_out = 0.0
+        open_unrealized_pnl = 0.0
+        total_pnl = 0.0
+        total_return_pct = 0.0
+    else:
+        nav = total_mv_base + portfolio.cash_reserve
+        realized_pnl_out = float(portfolio.realized_pnl)
+        open_unrealized_pnl = total_mv_base - total_cost_base
+        total_pnl = nav - portfolio.initial_capital
+        total_return_pct = (
+            total_pnl / portfolio.initial_capital if portfolio.initial_capital > 0 else 0.0
+        )
+
     for row in rows:
         row["weight_pct"] = round(row["market_value_base"] / nav, 6) if nav > 0 else 0.0
-
-    unrealized_pnl = 0.0 if pre_inception else (nav - portfolio.initial_capital)
-    total_return_pct = (
-        unrealized_pnl / portfolio.initial_capital if portfolio.initial_capital > 0 else 0.0
-    )
 
     return {
         "positions": pd.DataFrame(rows),
@@ -401,7 +440,10 @@ def evaluate_portfolio_mtm(
             "cost_invested": round(total_cost_base, 2),
             "market_value": round(total_mv_base, 2),
             "nav": round(nav, 2),
-            "unrealized_pnl": round(unrealized_pnl, 2),
+            "unrealized_pnl": round(total_pnl, 2),
+            "total_pnl": round(total_pnl, 2),
+            "realized_pnl": round(realized_pnl_out, 2),
+            "open_unrealized_pnl": round(open_unrealized_pnl, 2),
             "total_return_pct": round(total_return_pct, 6),
             "invested_pct": round(total_mv_base / nav, 6) if nav > 0 else 0.0,
             "cash_pct": round(portfolio.cash_reserve / nav, 6) if nav > 0 else 0.0,

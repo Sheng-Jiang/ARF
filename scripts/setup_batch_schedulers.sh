@@ -62,12 +62,14 @@ upsert_http_job() {
     local description="$4"
 
     local action="create"
+    local header_flag="--headers"
     if [[ "${DRY_RUN}" -eq 0 ]]; then
         if CLOUDSDK_METRICS_ENVIRONMENT="${CLOUDSDK_METRICS_ENVIRONMENT:+$CLOUDSDK_METRICS_ENVIRONMENT }datacloud.antigravity" \
             gcloud scheduler jobs describe "${job_name}" \
                 --project="${PROJECT_ID}" \
                 --location="${REGION}" >/dev/null 2>&1; then
             action="update"
+            header_flag="--update-headers"
         fi
     else
         echo "[dry-run] upsert ${job_name} (${schedule} Etc/UTC) -> ${body}"
@@ -80,7 +82,7 @@ upsert_http_job() {
         --time-zone="Etc/UTC" \
         --uri="${RUN_URI}" \
         --http-method="POST" \
-        --headers="Content-Type=application/json" \
+        "${header_flag}=Content-Type=application/json" \
         --message-body="${body}" \
         --oauth-service-account-email="${SCHEDULER_SA}" \
         --oauth-token-scope="https://www.googleapis.com/auth/cloud-platform" \
