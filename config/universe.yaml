@@ -1522,6 +1522,19 @@
   themes:
   - ai_biopharma
   notes: 'HKEX 18C flagship: quantum physics + AI + robotic wet-lab automation'
+- ticker: 1801.HK
+  name: 信达生物 Innovent Biologics
+  leg: China
+  layer: L5
+  pure_play_pct: 20
+  primary_exchange: HKEX
+  policy_premium: false
+  cohort: watch
+  pool: null
+  listed_at: '2018-10-31'
+  themes:
+  - ai_biopharma
+  notes: China L5 metabolic GLP-1 (mazdutide) & oncology Biopharma; $34B+ global license-out partnerships (Lilly/Takeda/Pfizer)
 - ticker: 2359.HK
   name: 药明康德 WuXi AppTec
   leg: China
