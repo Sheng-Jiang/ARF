@@ -29,7 +29,7 @@ def universe() -> list[UniverseEntry]:
 
 
 def test_load_universe_returns_all_entries(universe):
-    assert len(universe) == 154
+    assert len(universe) == 155
     tickers = [e.ticker for e in universe]
     assert len(tickers) == len(set(tickers)), "Duplicate tickers in universe.yaml"
 
@@ -43,9 +43,9 @@ def test_us_leg_count(universe):
 
 
 def test_china_leg_count(universe):
-    # China leg: 45 core + 11 newcomer (incl. CXMT/Unitree/Moore/MetaX/Enflame/Biren) + 4 rotation + 5 v2 watch.
+    # China leg: 45 core + 11 newcomer (incl. CXMT/Unitree/Moore/MetaX/Enflame/Biren) + 4 rotation + 6 v2 watch.
     china = get_leg(universe, "China")
-    assert len(china) == 65
+    assert len(china) == 66
     china_pool = get_pool_entries(china, ACTIVE_POOL)
     assert len(china_pool) == 56
 
@@ -91,7 +91,7 @@ def test_europe_adrs_moved_into_us_leg(universe):
 
 def test_watchlist_not_scored(universe):
     watch = [e for e in universe if e.cohort == "watch" and e.pool is None]
-    assert len(watch) == 45
+    assert len(watch) == 46
     assert all(e.pool is None for e in watch)
 
 
@@ -105,8 +105,8 @@ def test_preipo_observation_tier_graduated_public_ipos(universe):
 
 def test_thematic_baskets_and_cross_tags(universe):
     biopharma = get_theme(universe, "ai_biopharma")
-    assert len(biopharma) == 18  # 15 net-new public + 3 private watch
-    assert {"LLY", "NVO", "RXRX", "2228.HK", "2359.HK", "ISOMORPHIC"} <= {
+    assert len(biopharma) == 19  # 16 public + 3 private watch (incl. 1801.HK)
+    assert {"LLY", "NVO", "RXRX", "2228.HK", "1801.HK", "2359.HK", "ISOMORPHIC"} <= {
         e.ticker for e in biopharma
     }
 

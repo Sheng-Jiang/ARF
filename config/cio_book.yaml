@@ -9,7 +9,7 @@
 # Edit shares, cost bases, cash reserves, or custom kill_conditions anytime.
 
 schema_version: 1
-updated_at: "2026-12-28"
+updated_at: "2026-12-29"
 
 portfolios:
   - id: cn_hk_100k
@@ -177,6 +177,9 @@ watchlist:
   - ticker: 2359.HK
     leg: China
     thesis: "Physical wet-lab synthesis backbone; monitor BIOSECURE risk."
+  - ticker: 1801.HK
+    leg: China
+    thesis: "China L5 GLP-1 (mazdutide) & oncology Biopharma counterpart to LLY/NVO; self-funding domestic cash flow + $34B+ global license-out pipeline."
   - ticker: NVO
     leg: Europe-ref
     thesis: "European metabolic pharma chokepoint paired against LLY."
