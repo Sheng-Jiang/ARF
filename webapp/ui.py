@@ -6,7 +6,14 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from webapp import gemini
+from webapp.auth import (
+    can_operate,
+    can_view_protected,
+    get_auth_context,
+    render_operator_action_hint,
+)
 from webapp.data import (
+    get_cursor,
     latest_complete_snapshot_date,
     list_dates,
     load_gemini_summaries,
@@ -177,10 +184,97 @@ def render_sidebar() -> date | None:
         format_func=_fmt_date,
         on_change=_mark_date_selected,
     )
-    if st.sidebar.button(tr("刷新数据", "Refresh Data")):
+    if can_operate() and st.sidebar.button(tr("刷新数据", "Refresh Data")):
         refresh_data()
         st.rerun()
     return date.fromisoformat(sel)
+
+
+def badge_computed(detail: str | None = None) -> None:
+    """Render a subtle pill marking deterministic code-computed outputs."""
+    label = tr("确定性计算 · 代码审计", "Computed · Deterministic Code")
+    if detail:
+        label = f"{label} · {detail}"
+    st.markdown(
+        '<div style="margin:2px 0 8px 0">'
+        '<span style="display:inline-block;padding:2px 10px;border-radius:999px;'
+        'font-size:0.76rem;font-weight:600;letter-spacing:0.02em;'
+        'background:rgba(100,116,139,0.16);color:#94a3b8;'
+        'border:1px solid rgba(148,163,184,0.32)">'
+        f"⚙️ {label}</span></div>",
+        unsafe_allow_html=True,
+    )
+
+
+def badge_ai_draft(model: str | None = None) -> None:
+    """Render an amber pill marking LLM-generated prose that requires human review."""
+    label = tr("AI 草稿 · 使用前需人工复核", "Draft · Review Before Use")
+    if model:
+        label = f"{label} ({model})"
+    st.markdown(
+        '<div style="margin:2px 0 8px 0">'
+        '<span style="display:inline-block;padding:2px 10px;border-radius:999px;'
+        'font-size:0.76rem;font-weight:600;letter-spacing:0.02em;'
+        'background:rgba(245,158,11,0.15);color:#fbbf24;'
+        'border:1px solid rgba(251,191,36,0.38)">'
+        f"📝 {label}</span></div>",
+        unsafe_allow_html=True,
+    )
+
+
+def render_context_bar(as_of: date | None, *, sim_mode: bool = False) -> None:
+    """Compact provenance bar showing snapshot revision, freshness, book date, and role."""
+    from arf.cio_book import load_cio_book
+    from arf.health import freshness_status
+
+    parts: list[str] = []
+    if as_of is not None:
+        rev_suffix = ""
+        try:
+            cur = get_cursor()
+            try:
+                row = cur.execute(
+                    "SELECT MAX(revision) FROM snapshot_revisions WHERE as_of_date = ?",
+                    [as_of],
+                ).fetchone()
+                if row and row[0] is not None:
+                    rev_suffix = f" (rev {int(row[0])})"
+            finally:
+                cur.close()
+        except Exception:  # noqa: BLE001
+            pass
+        parts.append(tr(f"快照 `{as_of}{rev_suffix}`", f"Snapshot `{as_of}{rev_suffix}`"))
+
+        fresh = freshness_status(as_of)
+        f_icon = {"fresh": "🟢", "stale": "🟡", "critical": "🔴"}.get(fresh.level, "⚪")
+        f_lbl = (
+            {"fresh": "Fresh", "stale": "Stale", "critical": "Outdated"}.get(fresh.level, "Unknown")
+            if get_current_lang() == "en"
+            else fresh.label
+        )
+        parts.append(f"{f_icon} {f_lbl}")
+
+    ctx = get_auth_context()
+    if can_view_protected(ctx):
+        try:
+            book = load_cio_book()
+            if book is not None and book.updated_at is not None:
+                parts.append(tr(f"持仓簿 `{book.updated_at}`", f"CIO Book `{book.updated_at}`"))
+        except Exception:  # noqa: BLE001
+            pass
+
+    if sim_mode:
+        parts.append(tr("🧪 模拟回放（非实盘资金）", "🧪 Simulation (Not Live Capital)"))
+
+    role_tag = {
+        "operator": tr("🛡️ Operator", "🛡️ Operator"),
+        "viewer": tr("👁️ Viewer", "👁️ Viewer"),
+        "guest": tr("🔓 公开视图", "🔓 Public View"),
+        "unauthorized": tr("⛔ 未授权", "⛔ Unauthorized"),
+    }[ctx.role]
+    parts.append(role_tag)
+
+    st.caption(" · ".join(parts))
 
 
 def _fmt_num(v: object, decimals: int = 1) -> str:
@@ -417,6 +511,7 @@ def render_ask_gemini(
     `label_intro` is the caption above the button explaining what cohort is covered.
     """
     st.markdown(tr("### 🤖 Ask Gemini — 新闻与叙事补充", "### 🤖 Ask Gemini — News & Narrative"))
+    badge_ai_draft()
     st.caption(label_intro)
 
     if not gemini.is_enabled():
@@ -460,16 +555,20 @@ def render_ask_gemini(
         else tr(f"✨ 询问 Gemini（{len(cohort)} 只股票）", f"✨ Ask Gemini ({len(cohort)} tickers)")
     )
 
-    if st.button(btn_label, key=f"ask_gemini_btn_{section_key}"):
-        with st.spinner(tr("Gemini 正在检索最新新闻并撰写摘要……（约30–45秒）", "Gemini is searching live news and drafting summaries… (~30–45s)")):
-            try:
-                report = gemini.summarize_stocks(snapshot_df, cohort, as_of)
-                cache[cache_key_str] = report
-                cached_report = report
-                is_precomputed = False
-            except Exception as exc:  # noqa: BLE001
-                st.error(tr(f"调用 Gemini 失败：{exc}", f"Gemini call failed: {exc}"))
-                return
+    if can_operate():
+        if st.button(btn_label, key=f"ask_gemini_btn_{section_key}"):
+            with st.spinner(tr("Gemini 正在检索最新新闻并撰写摘要……（约30–45秒）", "Gemini is searching live news and drafting summaries… (~30–45s)")):
+                try:
+                    report = gemini.summarize_stocks(snapshot_df, cohort, as_of)
+                    cache[cache_key_str] = report
+                    cached_report = report
+                    is_precomputed = False
+                except Exception as exc:  # noqa: BLE001
+                    st.error(tr(f"调用 Gemini 失败：{exc}", f"Gemini call failed: {exc}"))
+                    return
+    elif cached_report is None:
+        render_operator_action_hint(tr("实时新闻检索生成", "Live Gemini news generation"))
+        return
 
     if cached_report is None:
         st.caption(tr("点击上方按钮，由 Gemini 联网检索此快照中股票的最新新闻。", "Click the button above to have Gemini search live news for the stocks in this snapshot."))
@@ -578,6 +677,7 @@ def render_research_synthesis(snapshot_df: pd.DataFrame, as_of: date) -> None:
     display_cols = _consensus_display_cols()
 
     st.markdown(tr("### 🏦 机构研报综述 — 卖方一致预期 × ARF 估值", "### 🏦 Sell-Side Consensus × ARF Valuation"))
+    badge_computed()
     st.caption(
         tr(
             "以本快照美股+中股各前5名（共10只）为口径，汇总各机构最新研报评级与目标价，"
@@ -652,7 +752,7 @@ def render_research_synthesis(snapshot_df: pd.DataFrame, as_of: date) -> None:
     session_slot = f"research_synth_text_{cache_scope}"
     model_slot = f"research_synth_model_{cache_scope}"
     citations_slot = f"research_synth_citations_{cache_scope}"
-    if gemini.is_enabled():
+    if gemini.is_enabled() and can_operate():
         btn = (
             tr("🔄 重新生成研报综述", "🔄 Regenerate Research Synthesis")
             if synth_text
@@ -675,6 +775,8 @@ def render_research_synthesis(snapshot_df: pd.DataFrame, as_of: date) -> None:
             synth_text = st.session_state[session_slot]
             synth_model = st.session_state.get(model_slot, synth_model)
             synth_citations = st.session_state.get(citations_slot, synth_citations)
+    elif gemini.is_enabled() and not can_operate() and not synth_text:
+        render_operator_action_hint(tr("实时卖方综述生成", "Live sell-side synthesis generation"))
     elif not synth_text:
         st.info(
             tr(
@@ -686,6 +788,7 @@ def render_research_synthesis(snapshot_df: pd.DataFrame, as_of: date) -> None:
         )
 
     if synth_text:
+        badge_ai_draft(synth_model or None)
         st.markdown(synth_text)
         if synth_citations:
             st.markdown(tr("**来源：**", "**Sources:**"))

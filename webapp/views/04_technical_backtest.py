@@ -22,12 +22,13 @@ from arf.technical import (
 
 # Local imports
 from webapp import gemini
+from webapp.auth import can_operate, render_operator_action_hint, require_role
 from webapp.backtest import run_backtrader
 from webapp.charts import draw_pro_kline, draw_result_bar
 from webapp.data import _open_conn
 from webapp.mobile import inject_mobile_css, is_mobile, show_plotly
 from webapp.schemas import BacktraderParams, StrategyBase
-from webapp.ui import get_current_lang, tr
+from webapp.ui import badge_ai_draft, badge_computed, get_current_lang, tr
 
 st.set_page_config(
     page_title=tr("技术分析与策略回测", "Technical Analysis & Backtest"),
@@ -36,8 +37,10 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 inject_mobile_css()
+require_role("viewer", section_title=tr("技术指标与策略回测", "Technical Analysis & Backtest"))
 
 st.title(tr("📈 技术面多因子评分 & 策略回测仪表盘", "📈 Multi-Factor Technical Scoring & Strategy Backtest Dashboard"))
+badge_computed()
 st.caption(tr(
     "融合技术指标 (MAs/MACD/RSI/ATR)、筹码分布 (CYQ) 及 Backtrader 历史回测的一站式量化研究平台 — 支持 A股 / 港股 / 美股",
     "A one-stop quantitative research platform combining technical indicators (MAs/MACD/RSI/ATR), "
@@ -617,6 +620,7 @@ if run_button:
 # ── Section 4: AI-Analyst Narrative-Technical Synthesis Report ─────────────────
 st.divider()
 st.subheader(tr("🤖 Ask Gemini — AI 多因子深度剖析报告", "🤖 Ask Gemini — In-Depth AI Multi-Factor Report"))
+badge_ai_draft()
 st.caption(tr(
     "由 Gemini 联网检索最新商业新闻及催化剂，将该股的 AI 叙事热度 (ARF)、技术指标、筹码微观结构及历史回测绩效进行跨维度深度融合，撰写研究报告。",
     "Gemini searches live business news and catalysts, then deeply integrates the stock's AI narrative heat (ARF), "
@@ -684,13 +688,17 @@ else:
             ))
         backtest_summary = "\n".join(summary_lines)
 
+    _can_gen_report = can_operate()
     col_analyst, _ = st.columns([1, 4])
     with col_analyst:
         analyst_btn = st.button(
             tr("✨ 生成多因子剖析报告 (约 30-45 秒)", "✨ Generate Multi-Factor Report (~30-45s)"),
             key="ai_analyst_btn",
             use_container_width=True,
+            disabled=not _can_gen_report,
         )
+    if not _can_gen_report:
+        render_operator_action_hint(tr("实时多因子 AI 报告生成", "Live AI multi-factor report generation"))
 
     if analyst_btn:
         with st.spinner(tr(

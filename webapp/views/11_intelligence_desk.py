@@ -38,8 +38,9 @@ from arf.memo_render import default_shock_scenarios, render_flagship_memo_html
 from arf.replay import ReplayConfig, run_replay_audit
 from arf.strategy.lead_lag import LeadLagConfig, compute_lead_lag_study, load_study_inputs
 from webapp import data
+from webapp.auth import can_operate, render_operator_action_hint, require_role
 from webapp.mobile import inject_mobile_css, show_plotly
-from webapp.ui import get_current_lang, render_sidebar, tr
+from webapp.ui import badge_computed, get_current_lang, render_context_bar, render_sidebar, tr
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 log = logging.getLogger(__name__)
@@ -80,6 +81,8 @@ st.caption(
         "Q1 Flagship Memo packs, 10-point diligence scorecards, and strict point-in-time replay audits.",
     )
 )
+render_context_bar(as_of)
+badge_computed()
 
 tab_memo, tab_dd, tab_pit, tab_ll = st.tabs([
     tr("📄 Q1 旗舰备忘录数据包", "📄 Q1 Flagship Memo Pack"),
@@ -656,10 +659,12 @@ with tab_dd:
                     key="dd_dl_md",
                 )
             with b2:
+                _can_save_dd = can_operate()
                 if st.button(
                     tr("💾 保存评估至档案库", "💾 Save Assessment to Archive"),
                     key="dd_save_archive",
                     use_container_width=True,
+                    disabled=not _can_save_dd,
                 ):
                     try:
                         assessment_id = save_diligence_assessment(data.get_conn(), assessment)
@@ -718,6 +723,8 @@ with tab_dd:
                                     f"Saved locally to archive: {assessment_id}",
                                 )
                             )
+                if not _can_save_dd:
+                    render_operator_action_hint(tr("归档尽调评估至数据库", "Saving diligence assessments"))
 
     st.divider()
     st.markdown(
@@ -847,7 +854,7 @@ with tab_dd:
 
 
 # ── Tab 3: Point-in-Time Empirical Audit ──────────────────────────────────────
-with tab_pit:
+def _render_pit_tab() -> None:
     st.subheader(
         tr(
             "时点回放审计 (Factor Stability & Forward IC)",
@@ -969,8 +976,17 @@ with tab_pit:
                 )
 
 
+with tab_pit:
+    if require_role(
+        "viewer",
+        section_title=tr("时点回放审计（量化实验室）", "Point-in-Time Empirical Audit (Lab)"),
+        stop=False,
+    ):
+        _render_pit_tab()
+
+
 # ── Tab 4: CapEx→EPS Lead-Lag Study ───────────────────────────────────────────
-with tab_ll:
+def _render_ll_tab() -> None:
     st.subheader(
         tr(
             "客户 CapEx → 供应商一致预期 EPS 修正研究",
@@ -1184,3 +1200,12 @@ with tab_ll:
                 use_container_width=True,
                 key="ll_dl_json",
             )
+
+
+with tab_ll:
+    if require_role(
+        "viewer",
+        section_title=tr("CapEx→EPS 领先滞后研究（量化实验室）", "CapEx→EPS Lead-Lag Study (Lab)"),
+        stop=False,
+    ):
+        _render_ll_tab()
