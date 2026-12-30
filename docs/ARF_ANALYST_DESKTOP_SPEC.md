@@ -223,7 +223,7 @@ Rendered in `app.py` right above `render_language_switcher()`:
 | File | Action | Description |
 | :--- | :---: | :--- |
 | `pyproject.toml` & `uv.lock` | Modify | Upgrade `streamlit>=1.53` → `streamlit[auth]>=1.68` in `[project.optional-dependencies].webapp` so `Authlib` ships in Docker and `.venv`. |
-| `cloudbuild.yaml` | Modify | Add `ARF_AUTH_MODE=enforced`, `ARF_PUBLIC_READ=true`, `ARF_OPERATOR_EMAILS=${_OPERATOR_EMAILS}` env vars and mount `/app/.streamlit/secrets.toml=arf-webapp-auth-secrets:latest` alongside `GEMINI_API_KEY`. |
+| `cloudbuild.yaml` | Modify | Add `ARF_AUTH_MODE=enforced` and mount `/app/.streamlit/secrets.toml=arf-webapp-auth-secrets:latest` alongside `GEMINI_API_KEY`. `public_read` and the role allowlists live in `[auth_policy]` inside the mounted secret (defaults: `public_read = true`, empty allowlists) so flipping them needs no rebuild; any non-blank `ARF_*` env var still overrides the secret. |
 | `webapp/auth.py` | **New** | `AuthContext`, `get_auth_context()`, `has_role()`, `require_role()`, `can_operate()`, `render_account_sidebar()`, provider discovery (`google`, `entra`), fail-closed `gcs` check, and `local_operator` dev fallback. |
 | `webapp/ui.py` | Modify | Add `render_context_bar()`, `badge_computed()`, `badge_ai_draft()`, `render_pre_inception_notice()`; rename `Ask Gemini` heading to `News & Narrative Digest` with `[Draft · Review Required]` badge and `can_operate()` gate on regeneration buttons. |
 | `webapp/app.py` | Modify | Update browser title to `ARF — AI Analyst Desk`, wire `get_auth_context()` + `render_account_sidebar()`, replace 4-group `_PAGES` with role-filtered 7-group `_build_pages(lang, role)`. |

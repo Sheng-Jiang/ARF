@@ -75,16 +75,24 @@ for key in ("redirect_uri", "cookie_secret"):
 if len(str(auth["cookie_secret"]).strip()) < 16:
     raise SystemExit("error: [auth].cookie_secret must be at least 16 characters")
 
-sub_providers = {k: v for k, v in auth.items() if isinstance(v, dict)}
+sub_providers = {
+    k: v
+    for k, v in auth.items()
+    if isinstance(v, dict) and k not in ("client_kwargs", "expose_tokens")
+}
 if not sub_providers:
-    raise SystemExit("error: configure at least one provider sub-table, e.g. [auth.google]")
-for pname, pcfg in sub_providers.items():
-    if "_" in pname:
-        raise SystemExit(f"error: provider '{pname}' contains '_' (use 'google' or 'entra')")
     for req in ("client_id", "client_secret", "server_metadata_url"):
-        val = str(pcfg.get(req) or "").strip()
+        val = str(auth.get(req) or "").strip()
         if not val or val.upper().startswith("REPLACE_WITH_"):
-            raise SystemExit(f"error: [auth.{pname}].{req} is missing or still a placeholder")
+            raise SystemExit(f"error: [auth].{req} is missing or still a placeholder (default provider)")
+else:
+    for pname, pcfg in sub_providers.items():
+        if "_" in pname:
+            raise SystemExit(f"error: provider '{pname}' contains '_' (use 'google' or 'entra')")
+        for req in ("client_id", "client_secret", "server_metadata_url"):
+            val = str(pcfg.get(req) or "").strip()
+            if not val or val.upper().startswith("REPLACE_WITH_"):
+                raise SystemExit(f"error: [auth.{pname}].{req} is missing or still a placeholder")
 
 policy = data.get("auth_policy") or {}
 ops = [
@@ -152,10 +160,17 @@ else
     RUNTIME_SA="<arf-webapp-runtime-sa>"
 fi
 
-run_gcloud secrets add-iam-policy-binding "${SECRET_NAME}" \
-    --project="${PROJECT_ID}" \
-    --member="serviceAccount:${RUNTIME_SA}" \
-    --role="roles/secretmanager.secretAccessor" >/dev/null
+IAM_ARGS=(
+    secrets add-iam-policy-binding "${SECRET_NAME}"
+    --project="${PROJECT_ID}"
+    --member="serviceAccount:${RUNTIME_SA}"
+    --role="roles/secretmanager.secretAccessor"
+)
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+    run_gcloud "${IAM_ARGS[@]}"
+else
+    run_gcloud "${IAM_ARGS[@]}" >/dev/null
+fi
 
 echo "Done. Secret '${SECRET_NAME}' is ready to be mounted at /app/.streamlit/secrets.toml on ${SERVICE}."
 

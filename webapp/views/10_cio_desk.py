@@ -28,7 +28,7 @@ st.set_page_config(
 )
 
 inject_mobile_css()
-require_role("viewer", section_title=tr("AI CIO 投资总监驾驶舱", "AI CIO Executive Desk"))
+require_role("operator", section_title=tr("AI CIO 投资总监驾驶舱", "AI CIO Executive Desk"))
 
 st.markdown(
     """

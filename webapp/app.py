@@ -46,7 +46,7 @@ _PAGES = {
     "execution": (
         {"zh": "执行与模拟", "en": "Execution & Simulation"},
         [
-            {"path": "views/10_cio_desk.py", "zh": "AI CIO 投资总监", "en": "AI CIO Executive Desk", "icon": "💼", "url_path": "cio-desk", "min_role": "viewer"},
+            {"path": "views/10_cio_desk.py", "zh": "AI CIO 投资总监", "en": "AI CIO Executive Desk", "icon": "💼", "url_path": "cio-desk", "min_role": "operator"},
             {"path": "views/11_intelligence_desk.py", "zh": "智能投研台与尽调工坊", "en": "Intelligence Desk & DD Studio", "icon": "🏛️", "url_path": "intelligence-desk", "min_role": "guest"},
         ],
     ),

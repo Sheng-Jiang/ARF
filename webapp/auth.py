@@ -38,8 +38,10 @@ _ROLE_RANK: dict[Role, int] = {
 }
 
 _REQUIRED_PROVIDER_KEYS = ("client_id", "client_secret", "server_metadata_url")
-# Microsoft consumer account (MSA) tenant GUID — excluded from preferred_username fallback.
+# Microsoft consumer account (MSA) tenant GUID — consumer tokens are rejected.
 _MSA_CONSUMER_TID = "9188040d-6c67-4c5b-b112-36a304b66dad"
+# Streamlit OIDC keys that may live directly under [auth] but are not providers.
+_NON_PROVIDER_AUTH_KEYS = frozenset({"client_kwargs", "expose_tokens"})
 
 _PROVIDER_LABELS: dict[str, tuple[str, str]] = {
     "google": ("🔐 使用 Google 登录", "🔐 Sign in with Google"),
@@ -143,7 +145,14 @@ def _discover_providers(auth_sec: Mapping[str, Any] | None) -> tuple[tuple[str, 
     if _is_placeholder(cookie_secret) or len(cookie_secret) < 16:
         return (), "Invalid or missing [auth].cookie_secret (must be at least 16 characters)."
 
-    sub_tables = {k: v for k, v in auth_sec.items() if isinstance(v, Mapping)}
+    # Known root-level single-provider keys (client_id/client_secret/...) take
+    # precedence over sub-table scanning; Streamlit's documented nested
+    # `client_kwargs = {...}` / `expose_tokens` keys are not providers.
+    sub_tables = {
+        k: v
+        for k, v in auth_sec.items()
+        if isinstance(v, Mapping) and k not in _NON_PROVIDER_AUTH_KEYS
+    }
     if sub_tables:
         valid: list[str] = []
         errors: list[str] = []
@@ -173,28 +182,36 @@ def _discover_providers(auth_sec: Mapping[str, Any] | None) -> tuple[tuple[str, 
     return ("default",), None
 
 
+def _env_override(name: str) -> str | None:
+    """Return the env var value, treating unset and blank/whitespace as ``None``."""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return None
+    return raw
+
+
 def _load_auth_policy() -> AuthPolicy:
     """Resolve role policy from ``[auth_policy]`` secrets overlaid by environment variables."""
     sec = _read_secrets_section("auth_policy") or {}
 
-    raw_public = os.getenv("ARF_PUBLIC_READ")
+    raw_public = _env_override("ARF_PUBLIC_READ")
     public_read = (
         _parse_bool(raw_public, default=True)
-        if raw_public is not None and raw_public.strip() != ""
+        if raw_public is not None
         else _parse_bool(sec.get("public_read"), default=True)
     )
 
     op_secrets = _parse_csv_or_iter(sec.get("operator_emails"))
-    op_env = _parse_csv_or_iter(os.getenv("ARF_OPERATOR_EMAILS"))
-    operator_emails = op_env if os.getenv("ARF_OPERATOR_EMAILS") is not None else op_secrets
+    raw_op_env = _env_override("ARF_OPERATOR_EMAILS")
+    operator_emails = _parse_csv_or_iter(raw_op_env) if raw_op_env is not None else op_secrets
 
     vw_secrets = _parse_csv_or_iter(sec.get("viewer_emails"))
-    vw_env = _parse_csv_or_iter(os.getenv("ARF_VIEWER_EMAILS"))
-    viewer_emails = vw_env if os.getenv("ARF_VIEWER_EMAILS") is not None else vw_secrets
+    raw_vw_env = _env_override("ARF_VIEWER_EMAILS")
+    viewer_emails = _parse_csv_or_iter(raw_vw_env) if raw_vw_env is not None else vw_secrets
 
     dom_secrets = _parse_csv_or_iter(sec.get("allowed_domains"), strip_at=True)
-    dom_env = _parse_csv_or_iter(os.getenv("ARF_ALLOWED_DOMAINS"), strip_at=True)
-    allowed_domains = dom_env if os.getenv("ARF_ALLOWED_DOMAINS") is not None else dom_secrets
+    raw_dom_env = _env_override("ARF_ALLOWED_DOMAINS")
+    allowed_domains = _parse_csv_or_iter(raw_dom_env, strip_at=True) if raw_dom_env is not None else dom_secrets
 
     return AuthPolicy(
         public_read=public_read,
@@ -255,12 +272,12 @@ def _extract_verified_identity(
     # 2. Microsoft Entra ID v2.0
     if "login.microsoftonline.com" in iss or "sts.windows.net" in iss:
         tid = str(_uget(user_obj, "tid") or "").strip().lower()
-        oid = str(_uget(user_obj, "oid") or _uget(user_obj, "sub") or "").strip()
+        oid = str(_uget(user_obj, "oid") or "").strip()
         if not tid or not oid:
             return None, display_name, "entra", "Entra ID token is missing required tid/oid claims."
-        candidate = raw_email if "@" in raw_email else (
-            pref_user if (tid != _MSA_CONSUMER_TID and "@" in pref_user) else ""
-        )
+        if tid == _MSA_CONSUMER_TID:
+            return None, display_name, "entra", "Consumer Microsoft accounts (MSA) are not permitted."
+        candidate = raw_email if "@" in raw_email else pref_user
         if "@" not in candidate:
             return None, display_name, "entra", "Entra ID token did not include a verified work email."
         return candidate, display_name, "entra", None
@@ -313,6 +330,8 @@ def get_auth_context(*, user_override: Any = None) -> AuthContext:
 
     # Enforced mode: fail closed when OIDC secrets are absent or invalid.
     if not providers:
+        if config_error:
+            log.error("OIDC authentication misconfigured: %s", config_error)
         fallback_role: Role = "guest" if policy.public_read else "unauthorized"
         return AuthContext(
             mode="enforced",
@@ -322,6 +341,9 @@ def get_auth_context(*, user_override: Any = None) -> AuthContext:
             configured_providers=(),
             misconfigured_error=config_error or "OIDC authentication is not configured.",
         )
+
+    if config_error:
+        log.error("OIDC authentication partially misconfigured: %s", config_error)
 
     user_obj = user_override if user_override is not None else getattr(st, "user", None)
     if not _is_user_logged_in(user_obj):
@@ -413,6 +435,13 @@ def render_login_buttons(
                 "⚠️ OAuth credentials (`arf-webapp-auth-secrets`) are not mounted yet. Protected views remain locked.",
             )
         )
+        if active.misconfigured_error:
+            host.error(
+                _tr(
+                    f"认证配置错误：{active.misconfigured_error}",
+                    f"Auth misconfiguration: {active.misconfigured_error}",
+                )
+            )
         return
 
     for provider in active.configured_providers:

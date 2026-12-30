@@ -204,6 +204,18 @@ def test_entra_organizational_vs_consumer_msa_token(monkeypatch):
     assert org_ctx.role == "operator"
     assert org_ctx.provider == "entra"
 
+    # `oid` is mandatory — a token with only `sub` must be rejected.
+    sub_only_ctx = auth.get_auth_context(
+        user_override={
+            "is_logged_in": True,
+            "iss": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+            "tid": "11111111-2222-3333-4444-555555555555",
+            "sub": "obj-123",
+            "preferred_username": "cio@corp.com",
+        }
+    )
+    assert sub_only_ctx.role == "unauthorized"
+
     # Consumer MSA tenant cannot spoof an organizational UPN via preferred_username.
     msa_ctx = auth.get_auth_context(
         user_override={
@@ -216,6 +228,18 @@ def test_entra_organizational_vs_consumer_msa_token(monkeypatch):
     )
     assert msa_ctx.role == "unauthorized"
     assert auth.can_operate(msa_ctx) is False
+
+    # Consumer MSA tenant with an `email` claim matching the allowlist is also rejected.
+    msa_email_ctx = auth.get_auth_context(
+        user_override={
+            "is_logged_in": True,
+            "iss": f"https://login.microsoftonline.com/{auth._MSA_CONSUMER_TID}/v2.0",
+            "tid": auth._MSA_CONSUMER_TID,
+            "oid": "obj-999",
+            "email": "cio@corp.com",
+        }
+    )
+    assert msa_email_ctx.role == "unauthorized"
 
 
 def test_secrets_auth_policy_and_env_override_precedence(monkeypatch):
@@ -247,6 +271,76 @@ def test_secrets_auth_policy_and_env_override_precedence(monkeypatch):
     user_env_op = {**user_secret_op, "email": "env-op@firm.com"}
     assert auth.get_auth_context(user_override=user_env_op).role == "operator"
 
+    # Blank/whitespace env vars are treated as unset and must not wipe secrets.
+    monkeypatch.setenv("ARF_OPERATOR_EMAILS", "   ")
+    monkeypatch.setenv("ARF_VIEWER_EMAILS", "")
+    monkeypatch.setenv("ARF_ALLOWED_DOMAINS", "")
+    assert auth.get_auth_context(user_override=user_secret_op).role == "operator"
+    viewer_secret = {**user_secret_op, "email": "secret-view@firm.com"}
+    assert auth.get_auth_context(user_override=viewer_secret).role == "viewer"
+
+
+def test_secrets_public_read_respected_when_env_unset(monkeypatch):
+    _clear_auth_env(monkeypatch)
+    monkeypatch.setenv("DATA_SOURCE", "gcs")
+    _patch_secrets(
+        monkeypatch,
+        {
+            "auth": _VALID_AUTH_SECRETS,
+            "auth_policy": {"public_read": False, "operator_emails": ["op@firm.com"]},
+        },
+    )
+    ctx = auth.get_auth_context(user_override={"is_logged_in": False})
+    assert ctx.public_read is False
+    assert ctx.role == "unauthorized"
+
+    # Explicit non-blank env var still overrides the secrets value.
+    monkeypatch.setenv("ARF_PUBLIC_READ", "true")
+    assert auth.get_auth_context(user_override={"is_logged_in": False}).role == "guest"
+
+
+def test_discover_providers_ignores_root_client_kwargs():
+    default_provider = {
+        "redirect_uri": "https://stock.thekingfilter.com/oauth2callback",
+        "cookie_secret": "c" * 32,
+        "client_id": "cid.apps.googleusercontent.com",
+        "client_secret": "csec",
+        "server_metadata_url": "https://accounts.google.com/.well-known/openid-configuration",
+        "client_kwargs": {"prompt": "select_account"},
+        "expose_tokens": ["email"],
+    }
+    providers, err = auth._discover_providers(default_provider)
+    assert providers == ("default",)
+    assert err is None
+
+
+def test_screener_sql_validation_blocks_file_access_and_writes():
+    from webapp import gemini
+
+    ok_sql = (
+        "SELECT s.ticker, s.name, s.arf FROM snapshots s "
+        "JOIN technical_metrics t ON s.ticker = t.ticker AND s.as_of_date = t.as_of_date "
+        "WHERE s.as_of_date = '2026-05-28' AND s.layer = 'L2' ORDER BY s.arf DESC"
+    )
+    assert gemini.validate_screener_sql(ok_sql)[0] is True
+    assert gemini.validate_screener_sql(
+        "WITH hi AS (SELECT ticker FROM snapshots WHERE arf > 70) SELECT * FROM hi"
+    )[0] is True
+
+    for bad in (
+        "SELECT * FROM read_text('/app/.streamlit/secrets.toml')",
+        "SELECT * FROM '/app/.streamlit/secrets.toml'",
+        "SELECT * FROM glob('/app/*')",
+        "SELECT * FROM other_table",
+        "SELECT * FROM main.secrets",
+        "SELECT * FROM snapshots; DROP TABLE snapshots",
+        "PRAGMA database_list",
+        "SELECT * FROM snapshots WHERE name = '/etc/passwd'",
+        "-- Generated query was invalid",
+        "DELETE FROM snapshots",
+    ):
+        assert gemini.validate_screener_sql(bad)[0] is False, bad
+
 
 def test_router_filtering_and_apptest_enforced_gates(monkeypatch):
     from streamlit.util import calc_hash
@@ -276,7 +370,7 @@ def test_router_filtering_and_apptest_enforced_gates(monkeypatch):
     )
     viewer_nav = _visible_page_specs("en", viewer_ctx)
     viewer_slugs = {s.get("url_path") for group in viewer_nav.values() for s in group}
-    assert "cio-desk" in viewer_slugs
+    assert "cio-desk" not in viewer_slugs
     assert "technical-backtest" in viewer_slugs
     assert "system-admin" not in viewer_slugs
 

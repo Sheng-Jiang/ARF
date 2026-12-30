@@ -4,7 +4,6 @@ substitutions:
   _SERVICE: arf-webapp
   _AR_REPO: arf
   _AUTH_SECRET: arf-webapp-auth-secrets
-  _PUBLIC_READ: "true"
 
 steps:
   - name: gcr.io/cloud-builders/docker
@@ -36,7 +35,7 @@ steps:
       - --memory=1Gi
       - --cpu=1
       - --timeout=900
-      - --set-env-vars=DATA_SOURCE=gcs,GCS_BUCKET=${_GCS_BUCKET},GCS_DB_OBJECT=arf.db,GCP_PROJECT=$PROJECT_ID,GCP_REGION=${_REGION},PIPELINE_JOB=arf-pipeline,ARF_AUTH_MODE=enforced,ARF_PUBLIC_READ=${_PUBLIC_READ}
+      - --set-env-vars=DATA_SOURCE=gcs,GCS_BUCKET=${_GCS_BUCKET},GCS_DB_OBJECT=arf.db,GCP_PROJECT=$PROJECT_ID,GCP_REGION=${_REGION},PIPELINE_JOB=arf-pipeline,ARF_AUTH_MODE=enforced
       - --update-secrets=GEMINI_API_KEY=gemini-api-key:latest,/app/.streamlit/secrets.toml=${_AUTH_SECRET}:latest
 
 images:

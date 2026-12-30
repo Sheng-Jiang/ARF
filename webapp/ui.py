@@ -580,13 +580,22 @@ def render_ask_gemini(
         return
 
     if is_precomputed:
-        st.info(
-            tr(
-                "📦 显示本次快照运行时预先生成的新闻摘要 · 点击「重新生成」获取实时最新版本。",
-                "📦 Showing the news summary precomputed during this snapshot run · click Regenerate for a live version.",
-            ),
-            icon="📦",
-        )
+        if can_operate():
+            st.info(
+                tr(
+                    "📦 显示本次快照运行时预先生成的新闻摘要 · 点击「重新生成」获取实时最新版本。",
+                    "📦 Showing the news summary precomputed during this snapshot run · click Regenerate for a live version.",
+                ),
+                icon="📦",
+            )
+        else:
+            st.info(
+                tr(
+                    "📦 显示本次快照运行时预先生成的新闻摘要（只读）。",
+                    "📦 Showing the news summary precomputed during this snapshot run (read-only).",
+                ),
+                icon="📦",
+            )
 
     name_lookup = dict(
         zip(snapshot_df["ticker"], snapshot_df["name"], strict=False)
