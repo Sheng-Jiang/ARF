@@ -73,7 +73,7 @@ inject_mobile_css()
 
 as_of = render_sidebar()
 
-st.title(tr("🏛️ ARF 2.0 智能投研台与尽调工坊", "🏛️ ARF 2.0 Intelligence Desk & Diligence Studio"))
+st.title(tr("备忘录与发布", "Publishing"))
 st.caption(
     tr(
         "面向家族办公室、VC 与企业战略的确定性投研输出台：Q1 旗舰备忘录数据包、10 分制尽调评分卡与严格时点回放审计。",

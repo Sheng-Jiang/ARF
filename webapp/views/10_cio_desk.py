@@ -48,8 +48,8 @@ st.markdown(
 
 st.title(
     tr(
-        "💼 AI CIO 投资总监驾驶舱 (Autonomous AI CIO Cockpit)",
-        "💼 AI CIO Executive Desk (Autonomous AI CIO Cockpit)",
+        "周一投委会",
+        "Monday IC",
     )
 )
 st.caption(

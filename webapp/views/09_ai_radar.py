@@ -41,7 +41,7 @@ _RADAR_COL_LABELS = {
 
 inject_mobile_css()
 
-st.title(tr("🤖 AI 投资机会与产业链雷达", "🤖 AI Opportunity & Supply-Chain Radar"))
+st.title(tr("标的发现", "Discovery"))
 st.caption(
     tr(
         "由 Gemini Flash 驱动的自主投研 Agent：全天候扫描跨板块估值异动，主动探寻全球 AI 供应链未覆盖标的，生成结构化 Opportunity Card。",

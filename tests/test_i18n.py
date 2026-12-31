@@ -70,11 +70,15 @@ def test_app_navigation_preserves_switcher_across_views():
     # upgrade that stops honouring _page_hash fails loudly instead of silently
     # re-testing the default page.
     cases = {
-        "valuation-leaderboard": "Valuation Leaderboard",
-        "bubble-thermometer": "Bubble Thermometer",
-        "dual-value-chain": "Dual Value Chain — Market Cap Comparison",
-        "ai-screener": "AI Multi-Factor Stock Screener",
-        "research-note": "Generate Comprehensive Research Report",
+        "valuation-leaderboard": "Coverage",
+        "bubble-thermometer": "Regime & Thermometer",
+        "dual-value-chain": "Value Chain & Shocks",
+        "ai-screener": "Stock Screener",
+        "research-note": "Company Workspace",
+        "book-cn-hk": "China A+HK Book",
+        "book-us": "US Book",
+        "lab-mandate-replay": "Mandate Replay",
+        "lab-audits": "Empirical & Lead-Lag Audits",
     }
     app_path = Path(__file__).resolve().parents[1] / "webapp" / "app.py"
     at = AppTest.from_file(app_path, default_timeout=30)

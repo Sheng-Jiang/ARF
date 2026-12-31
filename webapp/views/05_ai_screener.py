@@ -19,7 +19,7 @@ st.set_page_config(
 )
 inject_mobile_css()
 
-st.title(tr("🔍 AI 智能多因子筛选器", "🔍 AI Multi-Factor Stock Screener"))
+st.title(tr("多因子选股", "Stock Screener"))
 st.caption(
     tr(
         "使用自然语言输入选股条件，由 Gemini 自动解析为 SQL 查询并实时跨板块筛选股票。",

@@ -58,7 +58,7 @@ inject_mobile_css()
 # Legend below the plot so its wrapped rows never collide with the title/toolbar.
 _LEGEND_BELOW = dict(orientation="h", yanchor="top", y=-0.25, xanchor="left", x=0, font=dict(size=11))
 
-st.title(tr("泡沫温度计", "Bubble Thermometer"))
+st.title(tr("宏观政体与温度计", "Regime & Thermometer"))
 st.caption(
     tr(
         "AI估值泡沫的周度演变。多次运行数据管道后，趋势线将逐渐清晰。",

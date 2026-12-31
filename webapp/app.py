@@ -25,42 +25,61 @@ st.set_page_config(
 # controlling router-level IAM visibility. `url_path` is deliberately
 # language-neutral so deep links keep working when the user flips languages.
 _PAGES = {
-    "valuation": (
-        {"zh": "估值", "en": "Valuation"},
+    "today": (
+        {"zh": "今日", "en": "Today"},
         [
-            {"path": "views/00_executive_overview.py", "zh": "核心指标概览", "en": "Executive Overview", "icon": "📊", "default": True, "min_role": "guest"},
-            {"path": "views/01_valuation_leaderboard.py", "zh": "估值榜单", "en": "Valuation Leaderboard", "icon": "🧮", "url_path": "valuation-leaderboard", "min_role": "guest"},
-            {"path": "views/03_bubble_thermometer.py", "zh": "泡沫温度计", "en": "Bubble Thermometer", "icon": "🌡️", "url_path": "bubble-thermometer", "min_role": "guest"},
-            {"path": "views/08_dual_value_chain.py", "zh": "双价值链", "en": "Dual Value Chain", "icon": "⚖️", "url_path": "dual-value-chain", "min_role": "guest"},
+            {"path": "views/00_executive_overview.py", "zh": "晨会简报", "en": "Morning Brief", "icon": "📊", "default": True, "min_role": "guest"},
+        ],
+    ),
+    "books": (
+        {"zh": "实盘账本", "en": "Books"},
+        [
+            {"path": "views/02_book_cn_hk.py", "zh": "中国 A+H 账本", "en": "China A+HK Book", "icon": "📙", "url_path": "book-cn-hk", "min_role": "viewer"},
+            {"path": "views/02b_book_us.py", "zh": "美股账本", "en": "US Book", "icon": "📘", "url_path": "book-us", "min_role": "viewer"},
         ],
     ),
     "research": (
-        {"zh": "研究", "en": "Research"},
+        {"zh": "投研覆盖", "en": "Research"},
         [
-            {"path": "views/09_ai_radar.py", "zh": "AI 投资雷达", "en": "AI Opportunity Radar", "icon": "🤖", "url_path": "ai-radar", "min_role": "guest"},
-            {"path": "views/05_ai_screener.py", "zh": "AI 智能选股", "en": "AI Stock Screener", "icon": "🔍", "url_path": "ai-screener", "min_role": "guest"},
-            {"path": "views/07_oneclick_report.py", "zh": "一键研报", "en": "1-Click Research Note", "icon": "📝", "url_path": "research-note", "min_role": "guest"},
-            {"path": "views/04_technical_backtest.py", "zh": "技术指标与回测", "en": "Technical Analysis & Backtest", "icon": "📈", "url_path": "technical-backtest", "min_role": "viewer"},
+            {"path": "views/01_valuation_leaderboard.py", "zh": "覆盖池与估值", "en": "Coverage", "icon": "🧮", "url_path": "valuation-leaderboard", "min_role": "guest"},
+            {"path": "views/07_oneclick_report.py", "zh": "个股工作台", "en": "Company Workspace", "icon": "📝", "url_path": "research-note", "min_role": "guest"},
+            {"path": "views/09_ai_radar.py", "zh": "标的发现", "en": "Discovery", "icon": "🤖", "url_path": "ai-radar", "min_role": "guest"},
+            {"path": "views/05_ai_screener.py", "zh": "多因子选股", "en": "Stock Screener", "icon": "🔍", "url_path": "ai-screener", "min_role": "guest"},
         ],
     ),
-    "execution": (
-        {"zh": "执行与模拟", "en": "Execution & Simulation"},
+    "risk": (
+        {"zh": "风险与政体", "en": "Risk & Regime"},
         [
-            {"path": "views/10_cio_desk.py", "zh": "AI CIO 投资总监", "en": "AI CIO Executive Desk", "icon": "💼", "url_path": "cio-desk", "min_role": "operator"},
-            {"path": "views/11_intelligence_desk.py", "zh": "智能投研台与尽调工坊", "en": "Intelligence Desk & DD Studio", "icon": "🏛️", "url_path": "intelligence-desk", "min_role": "guest"},
+            {"path": "views/03_bubble_thermometer.py", "zh": "宏观政体与温度计", "en": "Regime & Thermometer", "icon": "🌡️", "url_path": "bubble-thermometer", "min_role": "guest"},
+            {"path": "views/08_dual_value_chain.py", "zh": "双价值链与冲击", "en": "Value Chain & Shocks", "icon": "⚖️", "url_path": "dual-value-chain", "min_role": "guest"},
         ],
     ),
-    "system": (
-        {"zh": "系统", "en": "System"},
+    "decisions": (
+        {"zh": "投委会与发布", "en": "Decisions & Publishing"},
         [
-            {"path": "views/06_system_admin.py", "zh": "系统管理", "en": "System Administration", "icon": "⚙️", "url_path": "system-admin", "min_role": "operator"},
+            {"path": "views/10_cio_desk.py", "zh": "周一投委会", "en": "Monday IC", "icon": "💼", "url_path": "cio-desk", "min_role": "operator"},
+            {"path": "views/11_intelligence_desk.py", "zh": "备忘录与发布", "en": "Publishing", "icon": "🏛️", "url_path": "intelligence-desk", "min_role": "guest"},
+        ],
+    ),
+    "lab": (
+        {"zh": "量化实验室", "en": "Lab"},
+        [
+            {"path": "views/12_lab_mandate_replay.py", "zh": "多空委托回放", "en": "Mandate Replay ($100K L/S)", "icon": "🧪", "url_path": "lab-mandate-replay", "min_role": "viewer"},
+            {"path": "views/13_lab_audits.py", "zh": "时点回放与领先滞后", "en": "Empirical & Lead-Lag Audits", "icon": "🔬", "url_path": "lab-audits", "min_role": "viewer"},
+            {"path": "views/04_technical_backtest.py", "zh": "技术与策略回测", "en": "Strategy Backtest", "icon": "📈", "url_path": "technical-backtest", "min_role": "viewer"},
+        ],
+    ),
+    "operations": (
+        {"zh": "系统运维", "en": "Operations"},
+        [
+            {"path": "views/06_system_admin.py", "zh": "管道与系统治理", "en": "Pipeline & Governance", "icon": "⚙️", "url_path": "system-admin", "min_role": "operator"},
         ],
     ),
 }
 
 _GROUP_ORDER = {
-    "en": ("valuation", "research", "execution", "system"),
-    "zh": ("valuation", "research", "execution", "system"),
+    "en": ("today", "books", "research", "risk", "decisions", "lab", "operations"),
+    "zh": ("today", "books", "research", "risk", "decisions", "lab", "operations"),
 }
 
 
