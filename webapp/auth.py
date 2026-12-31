@@ -428,6 +428,14 @@ def render_login_buttons(
     active = ctx if ctx is not None else get_auth_context()
     host = container if container is not None else st
 
+    if active.misconfigured_error:
+        host.error(
+            _tr(
+                f"认证配置错误：{active.misconfigured_error}",
+                f"Auth misconfiguration: {active.misconfigured_error}",
+            )
+        )
+
     if not active.configured_providers:
         host.caption(
             _tr(
@@ -435,13 +443,6 @@ def render_login_buttons(
                 "⚠️ OAuth credentials (`arf-webapp-auth-secrets`) are not mounted yet. Protected views remain locked.",
             )
         )
-        if active.misconfigured_error:
-            host.error(
-                _tr(
-                    f"认证配置错误：{active.misconfigured_error}",
-                    f"Auth misconfiguration: {active.misconfigured_error}",
-                )
-            )
         return
 
     for provider in active.configured_providers:

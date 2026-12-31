@@ -168,7 +168,7 @@ if not api_key_enabled:
     )
     st.stop()
 
-if submit_button and query_input.strip():
+if submit_button and can_operate() and query_input.strip():
     with st.spinner(tr("Gemini 正在解析选股逻辑并检索数据库...", "Gemini is parsing the screening logic and querying the database...")):
         api_key = gemini.os.environ["GEMINI_API_KEY"]
 

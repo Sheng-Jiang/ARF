@@ -290,6 +290,7 @@ def test_secrets_public_read_respected_when_env_unset(monkeypatch):
             "auth_policy": {"public_read": False, "operator_emails": ["op@firm.com"]},
         },
     )
+    monkeypatch.setenv("ARF_PUBLIC_READ", "   ")
     ctx = auth.get_auth_context(user_override={"is_logged_in": False})
     assert ctx.public_read is False
     assert ctx.role == "unauthorized"
@@ -312,6 +313,39 @@ def test_discover_providers_ignores_root_client_kwargs():
     providers, err = auth._discover_providers(default_provider)
     assert providers == ("default",)
     assert err is None
+
+
+def test_partial_provider_error_is_rendered_with_valid_login_button(monkeypatch):
+    _clear_auth_env(monkeypatch)
+    monkeypatch.setenv("DATA_SOURCE", "gcs")
+    auth_sec = {
+        **_VALID_AUTH_SECRETS,
+        "entra": {"client_id": "missing-other-credentials"},
+    }
+    _patch_secrets(monkeypatch, {"auth": auth_sec})
+    ctx = auth.get_auth_context(user_override={"is_logged_in": False})
+    assert ctx.configured_providers == ("google",)
+    assert ctx.misconfigured_error is not None
+
+    class _Sidebar:
+        errors: list[str]
+        labels: list[str]
+
+        def __init__(self) -> None:
+            self.errors = []
+            self.labels = []
+
+        def error(self, message: str) -> None:
+            self.errors.append(message)
+
+        def button(self, label: str, **kwargs: Any) -> bool:
+            self.labels.append(label)
+            return False
+
+    sidebar = _Sidebar()
+    auth.render_login_buttons(ctx, container=sidebar)
+    assert any("Auth misconfiguration" in message for message in sidebar.errors)
+    assert any("Sign in with Google" in label for label in sidebar.labels)
 
 
 def test_screener_sql_validation_blocks_file_access_and_writes():
