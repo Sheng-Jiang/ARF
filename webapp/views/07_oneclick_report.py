@@ -9,7 +9,7 @@ from webapp.mobile import inject_mobile_css
 from webapp.ui import render_sidebar, tr
 
 st.set_page_config(
-    page_title=tr("一键研报 — ARF Weekly Report", "1-Click Research Note — ARF Weekly Report"),
+    page_title=tr("ARF — 个股工作台", "ARF — Company Workspace"),
     page_icon="📝",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -56,7 +56,7 @@ st.info(
 
 # ── Historical Reports ───────────────────────────────────────────────────────
 st.divider()
-st.subheader(tr("📚 历史研报", "📚 Historical Reports"))
+st.subheader(tr("历史研报", "Historical Reports"))
 
 def get_report_html_content(report_path_str: str, as_of_date_str: str) -> str | None:
     # 1. Try local read if path exists
@@ -165,7 +165,7 @@ try:
             # Show Gemini interpretation
             gemini_sum = row_sel.get("gemini_summary", "")
             if gemini_sum and not gemini_sum.startswith("⚠️"):
-                st.markdown(tr("### 🤖 Gemini AI 综合研判 (历史记录)", "### 🤖 Gemini AI Synthesis (Historical)"))
+                st.markdown(tr("### AI 综合研判（历史记录）", "### AI Synthesis (Historical)"))
                 st.markdown(gemini_sum)
 
             # Preview the report inside an expander

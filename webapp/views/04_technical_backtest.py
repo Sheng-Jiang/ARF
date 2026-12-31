@@ -31,7 +31,7 @@ from webapp.schemas import BacktraderParams, StrategyBase
 from webapp.ui import badge_ai_draft, badge_computed, get_current_lang, tr
 
 st.set_page_config(
-    page_title=tr("技术分析与策略回测", "Technical Analysis & Backtest"),
+    page_title=tr("ARF — 技术与策略回测", "ARF — Strategy Backtest"),
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -39,7 +39,7 @@ st.set_page_config(
 inject_mobile_css()
 require_role("viewer", section_title=tr("技术指标与策略回测", "Technical Analysis & Backtest"))
 
-st.title(tr("📈 技术面多因子评分 & 策略回测仪表盘", "📈 Multi-Factor Technical Scoring & Strategy Backtest Dashboard"))
+st.title(tr("技术与策略回测", "Strategy Backtest"))
 badge_computed()
 st.caption(tr(
     "融合技术指标 (MAs/MACD/RSI/ATR)、筹码分布 (CYQ) 及 Backtrader 历史回测的一站式量化研究平台 — 支持 A股 / 港股 / 美股",
@@ -311,7 +311,7 @@ latest_row = df_indicators.iloc[-1]
 tech_score = score_stock_technical(latest_row, chip_metrics)
 
 # ── Section 1: Multi-Factor Technical & Chip Summary ──────────────────────────
-st.subheader(tr("📊 智能多因子评估中心", "📊 Smart Multi-Factor Evaluation Centre"))
+st.subheader(tr("多因子评估", "Multi-Factor Evaluation"))
 
 c1, c2, c3 = st.columns(3)
 
@@ -426,7 +426,7 @@ with c3:
 # ── Section 2: Interactive K-Line ──────────────────────────────────────────
 st.divider()
 _mobile = is_mobile()
-st.subheader(f"📈 {ticker} " + (
+st.subheader(f"{ticker} " + (
     tr("日 K 线与均线系统（移动端静态视图）", "Daily Candlestick & Moving Averages (static mobile view)")
     if _mobile
     else tr("交互式日 K 线与均线系统", "Interactive Daily Candlestick & Moving Averages")
@@ -436,7 +436,7 @@ show_plotly(kline_chart, key="tech_kline")
 
 # ── Section 3: Backtesting & Parameter Optimization ──────────────────────────
 st.divider()
-st.subheader(tr("🏁 Backtrader 策略历史回测与参数优化", "🏁 Backtrader Strategy Backtest & Parameter Optimisation"))
+st.subheader(tr("策略历史回测与参数优化", "Strategy Backtest & Parameter Optimisation"))
 st.write(tr(
     "选择以下预设策略，调整参数范围进行历史回测。系统将遍历所有参数组合，找出风险调整后收益（夏普比率）最优的参数。",
     "Choose one of the preset strategies below and adjust the parameter ranges for a historical backtest. "
@@ -619,7 +619,7 @@ if run_button:
 
 # ── Section 4: AI-Analyst Narrative-Technical Synthesis Report ─────────────────
 st.divider()
-st.subheader(tr("🤖 Ask Gemini — AI 多因子深度剖析报告", "🤖 Ask Gemini — In-Depth AI Multi-Factor Report"))
+st.subheader(tr("技术与叙事综合研判", "Technical & Narrative Review"))
 badge_ai_draft()
 st.caption(tr(
     "由 Gemini 联网检索最新商业新闻及催化剂，将该股的 AI 叙事热度 (ARF)、技术指标、筹码微观结构及历史回测绩效进行跨维度深度融合，撰写研究报告。",

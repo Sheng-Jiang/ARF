@@ -21,7 +21,7 @@ from webapp.mobile import inject_mobile_css, is_mobile, show_plotly
 from webapp.ui import render_sidebar, render_table, scatter_plot, tr
 
 st.set_page_config(
-    page_title=tr("ARF — 估值榜单", "ARF — Valuation Leaderboard"),
+    page_title=tr("ARF — 覆盖池与估值", "ARF — Coverage"),
     layout="wide",
 )
 

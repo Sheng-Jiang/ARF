@@ -85,6 +85,11 @@ def test_app_navigation_preserves_switcher_across_views(monkeypatch):
     }
     app_path = Path(__file__).resolve().parents[1] / "webapp" / "app.py"
     at = AppTest.from_file(app_path, default_timeout=30)
+    at.run()
+    assert not at.exception
+    assert any("Morning Brief" in title.value for title in at.title)
+    assert any("Dual-Book & Action Queue" in item.value for item in at.subheader)
+
     for slug, marker in cases.items():
         at._page_hash = calc_hash(slug)
         at.run()
@@ -95,6 +100,22 @@ def test_app_navigation_preserves_switcher_across_views(monkeypatch):
         )
         radios = [r.label for r in at.sidebar.radio]
         assert any("Language" in label for label in radios), f"Missing language switcher on {slug}"
+
+
+def test_pre_inception_notice_uses_shared_copy():
+    app = """
+from datetime import date
+
+from webapp.book_views import render_pre_inception_notice
+
+render_pre_inception_notice(date(2026, 12, 21))
+"""
+    at = AppTest.from_string(app, default_timeout=30).run()
+
+    assert not at.exception
+    assert at.info[0].value == (
+        "Book opened 2026-12-21; earlier snapshots value holdings at inception cost basis with zero P&L."
+    )
 
 
 def test_jobs_status_messages_respect_lang(monkeypatch):

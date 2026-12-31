@@ -17,7 +17,7 @@ from webapp.ui import badge_ai_draft, badge_computed, render_context_bar, render
 log = logging.getLogger(__name__)
 
 st.set_page_config(
-    page_title=tr("ARF — AI 投资雷达", "ARF — AI Opportunity Radar"),
+    page_title=tr("ARF — 标的发现", "ARF — Discovery"),
     page_icon="🤖",
     layout="wide",
 )
@@ -67,7 +67,7 @@ tab_radar, tab_discovery, tab_theses = st.tabs([
 
 # ── TAB 1: 主动机会雷达 ───────────────────────────────────────────────────────
 with tab_radar:
-    st.subheader(tr(f"📊 快照 {as_of} 跨维度量化异动扫描", f"📊 Cross-Dimensional Anomaly Scan — Snapshot {as_of}"))
+    st.subheader(tr(f"快照 {as_of} 跨维度量化异动扫描", f"Cross-Dimensional Anomaly Scan — Snapshot {as_of}"))
     st.markdown(tr(
         "Agent 自动扫描核心股票池，根据 **ARF 估值拉伸**、**AI 业务敞口**、**ROE 资本回报** 与 **CYQ 筹码微观结构**，自动聚类出三大异动池：",
         "The agent automatically scans the core universe and clusters it into three anomaly pools based on "
@@ -112,7 +112,7 @@ with tab_radar:
         st.divider()
 
         # Section 1: GARP
-        st.markdown(tr("### 💎 1. GARP 优选机会 (Growth At a Reasonable Price)", "### 💎 1. GARP Opportunities (Growth At a Reasonable Price)"))
+        st.markdown(tr("### 1. GARP 优选机会 (Growth At a Reasonable Price)", "### 1. GARP Opportunities (Growth At a Reasonable Price)"))
         st.caption(tr(
             "特征：AI 曝光度 (E分) ≥ 55，ROE ≥ 18%，且估值偏离度 (V分) ≤ 60，处于 D3–D7 安全区间。",
             "Criteria: AI exposure (E-score) ≥ 55, ROE ≥ 18%, and valuation stretch (V-score) ≤ 60, within the safe D3–D7 band.",
@@ -127,7 +127,7 @@ with tab_radar:
             st.info(tr("当前快照日期暂无符合 GARP 严格阈值的股票。", "No stocks meet the strict GARP thresholds in this snapshot."))
 
         # Section 2: Technical & Chip Breakouts
-        st.markdown(tr("### 🚀 2. 筹码与技术面共振突破", "### 🚀 2. Chip & Technical Breakout Confluence"))
+        st.markdown(tr("### 2. 筹码与技术面共振突破", "### 2. Chip & Technical Breakout Confluence"))
         st.caption(tr(
             "特征：均线多头排列，筹码获利盘 ≥ 70%，且综合技术评分 ≥ 65。",
             "Criteria: bullish moving-average alignment, chip profit ratio ≥ 70%, and overall technical score ≥ 65.",
@@ -141,7 +141,7 @@ with tab_radar:
             st.info(tr("当前快照日期暂无均线多头且获利盘 > 70% 的股票。", "No stocks with bullish moving averages and profit ratio > 70% in this snapshot."))
 
         # Section 3: Froth Warnings
-        st.markdown(tr("### ⚠️ 3. 泡沫风险与估值过热预警", "### ⚠️ 3. Froth Risk & Overvaluation Warnings"))
+        st.markdown(tr("### ⚠ 3. 泡沫风险与估值过热预警", "### ⚠ 3. Froth Risk & Overvaluation Warnings"))
         st.caption(tr(
             "特征：触发 Froth Flag 或处于 D1 估值极度透支且资本回报率低 (ROE < 10%)。",
             "Criteria: Froth Flag triggered, or extreme D1 valuation stretch with low capital returns (ROE < 10%).",
@@ -157,7 +157,7 @@ with tab_radar:
         st.divider()
 
         # Deep Dive Agent Trigger
-        st.subheader(tr("⚡ 触发 Agent 深度研究研判", "⚡ Trigger In-Depth Agent Research"))
+        st.subheader(tr("触发深度研究", "Trigger In-Depth Research"))
         c_pick, c_btn = st.columns([3, 1])
         all_screened = list(dict.fromkeys(
             [r["ticker"] for r in garp_list] + [r["ticker"] for r in breakouts] + [r["ticker"] for r in froth_list]
@@ -207,7 +207,7 @@ with tab_radar:
 
 # ── TAB 2: 全网产业链探针 ───────────────────────────────────────────────────
 with tab_discovery:
-    st.subheader(tr("🌐 全网 AI 产业链未覆盖标的探针 (Open-World Discovery)", "🌐 Open-World Discovery of Uncovered AI Supply-Chain Targets"))
+    st.subheader(tr("未覆盖产业链标的发现", "Uncovered Supply-Chain Discovery"))
     st.markdown(tr("""
     当前 ARF 核心评级池涵盖 73 只标的。你可通过输入任何 AI 供应链瓶颈或细分领域，由 **Agent 联网检索、穿透多层供应链**，发掘未覆盖标的并暂存至 `candidate_pool`。
     """, """
@@ -265,7 +265,7 @@ with tab_discovery:
                 st.error(tr(f"探针检索失败: {e}", f"Discovery search failed: {e}"))
 
     st.divider()
-    st.subheader(tr("📋 候选储备池 (Candidate Pool)", "📋 Candidate Pool"))
+    st.subheader(tr("候选储备池", "Candidate Pool"))
     cur = data.get_cursor()
     try:
         cand_df = query_candidates(cur)
@@ -293,7 +293,7 @@ with tab_discovery:
 
 # ── TAB 3: 机会卡与研究池 ───────────────────────────────────────────────────
 with tab_theses:
-    st.subheader(tr("📑 活跃 Opportunity Cards 库", "📑 Active Opportunity Cards"))
+    st.subheader(tr("活跃机会卡", "Active Opportunity Cards"))
     badge_ai_draft()
     st.caption(tr(
         "展示由 Agent 多维度推演生成的投资机会卡，包含定量画像、Bull/Bear 对决与失效准则。",
@@ -333,13 +333,13 @@ with tab_theses:
 
                 col_bull, col_bear = st.columns(2)
                 with col_bull:
-                    st.markdown(tr("#### 🐂 Bull Case (多头驱动)", "#### 🐂 Bull Case"))
+                    st.markdown(tr("#### Bull Case (多头驱动)", "#### Bull Case"))
                     st.info(row.get("bull_case") or tr("暂无多头阐述", "No bull case provided"))
                 with col_bear:
-                    st.markdown(tr("#### 🐻 Bear Case (红队风险)", "#### 🐻 Bear Case"))
+                    st.markdown(tr("#### Bear Case (红队风险)", "#### Bear Case"))
                     st.warning(row.get("bear_case") or tr("暂无空头阐述", "No bear case provided"))
 
-                st.markdown(tr("#### ⚖️ 综合多因子研判 (Synthesis)", "#### ⚖️ Multi-Factor Synthesis"))
+                st.markdown(tr("#### 综合多因子研判 (Synthesis)", "#### Multi-Factor Synthesis"))
                 st.write(row.get("synthesis") or "")
 
                 col_entry, col_inv = st.columns(2)

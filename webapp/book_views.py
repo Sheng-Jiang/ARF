@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Any
 
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from arf.cio_book import evaluate_portfolio_mtm, get_portfolio, load_cio_book
+from arf.cio_book import CIOBook, evaluate_portfolio_mtm, get_portfolio, load_cio_book
 from webapp import data
 from webapp.ui import badge_computed, tr
 
@@ -24,46 +25,76 @@ def _fmt_shares(shares: float) -> str:
     return f"{shares:,.4f}".rstrip("0").rstrip(".")
 
 
+def render_pre_inception_notice(inception_date: date) -> None:
+    """Explain how a book is valued before its inception date."""
+    st.info(
+        tr(
+            f"账本于 {inception_date.isoformat()} 建仓；更早的快照按建仓成本计值，盈亏为零。",
+            f"Book opened {inception_date.isoformat()}; earlier snapshots value holdings at inception cost basis with zero P&L.",
+        )
+    )
+
+
+def evaluate_operational_book_mtms(
+    book: CIOBook | None,
+    snapshot_df: pd.DataFrame,
+    as_of: date,
+) -> dict[str, dict[str, Any]]:
+    """Compute live MTM ledgers from stored prices without running a replay."""
+    if book is None:
+        return {}
+
+    tickers = tuple(
+        sorted({
+            holding.ticker.strip().upper()
+            for portfolio in book.portfolios
+            for holding in portfolio.holdings
+            if holding.ticker.strip()
+        })
+    )
+    price_frames = data.load_price_history(tickers, as_of, as_of)
+    latest_prices: dict[str, tuple[date, float]] = {}
+    for ticker, frame in price_frames.items():
+        if frame is not None and not frame.empty:
+            row = frame.sort_values("date").iloc[-1]
+            close = row.get("close")
+            if pd.notna(close) and float(close) > 0:
+                latest_prices[ticker.upper()] = (pd.Timestamp(row["date"]).date(), float(close))
+
+    return {
+        portfolio.id: evaluate_portfolio_mtm(
+            portfolio,
+            snapshot_df,
+            latest_prices=latest_prices,
+            as_of=as_of,
+        )
+        for portfolio in book.portfolios
+    }
+
+
 def render_operational_book(portfolio_id: str, as_of: date) -> None:
     """Render one live operational ledger without running an analytical replay."""
     badge_computed("MTM Ledger")
 
     try:
         book = load_cio_book()
+        snapshot = data.load_snapshot(as_of)
+        mtm_by_id = evaluate_operational_book_mtms(book, snapshot, as_of)
     except Exception as exc:  # noqa: BLE001
-        st.error(tr(f"无法加载 CIO 账本：{exc}", f"Unable to load the CIO book: {exc}"))
+        st.error(tr(f"无法加载运营账本：{exc}", f"Unable to load operational books: {exc}"))
         return
 
     portfolio = get_portfolio(book, portfolio_id)
-    if portfolio is None:
+    mtm = mtm_by_id.get(portfolio_id)
+    if portfolio is None or mtm is None:
         st.error(tr(f"找不到账本：{portfolio_id}", f"Portfolio not found: {portfolio_id}"))
         return
 
-    snapshot = data.load_snapshot(as_of)
-    latest_prices: dict[str, tuple[date, float]] = {}
-    if not snapshot.empty:
-        universe = tuple(sorted(snapshot["ticker"].dropna().astype(str).unique()))
-        prices = data.load_price_history(universe, as_of, as_of)
-        for ticker, frame in prices.items():
-            if frame is not None and not frame.empty:
-                row = frame.sort_values("date").iloc[-1]
-                close = row.get("close")
-                if pd.notna(close) and float(close) > 0:
-                    latest_prices[ticker.upper()] = (pd.Timestamp(row["date"]).date(), float(close))
-
-    mtm = evaluate_portfolio_mtm(portfolio, snapshot, latest_prices=latest_prices, as_of=as_of)
     summary = mtm["summary"]
     positions = mtm["positions"].copy()
 
     if as_of < portfolio.inception_date:
-        st.info(
-            tr(
-                f"账本于 {portfolio.inception_date.isoformat()} 建仓；"
-                f"{as_of.isoformat()} 以前按建仓成本计值，盈亏为零。",
-                f"The book opened {portfolio.inception_date.isoformat()}; earlier snapshots "
-                f"value holdings at inception cost with zero P&L.",
-            )
-        )
+        render_pre_inception_notice(portfolio.inception_date)
 
     symbol = summary["currency_symbol"]
     cols = st.columns(6)

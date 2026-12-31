@@ -31,12 +31,12 @@ from webapp.ui import get_current_lang, tr
 is_en = get_current_lang() == "en"
 
 st.set_page_config(
-    page_title=tr("ARF — 管理面板", "ARF — System Administration"),
+    page_title=tr("ARF — 管道与系统治理", "ARF — Pipeline & Governance"),
     layout="wide",
 )
 inject_mobile_css()
 require_role("operator", section_title=tr("系统管理", "System Administration"))
-st.title(tr("⚙️ 管理面板", "⚙️ System Administration"))
+st.title(tr("管道与系统治理", "Pipeline & Governance"))
 st.caption(
     tr(
         "查看管道运行历史、数据覆盖、校准门禁，并按需触发新一轮数据更新。",
@@ -279,7 +279,7 @@ with col_dates:
 st.divider()
 
 # ---------- WSJ & NYT Financial Press Wire ----------
-st.subheader(tr("📰 华尔街日报与纽时舆情数据源", "📰 WSJ & NYT Financial Press Data Source"))
+st.subheader(tr("财经媒体数据源", "Financial Press Data Source"))
 news_telemetry = load_news_stats(days=30)
 col_sync_news, col_info_news = st.columns([1, 3])
 with col_sync_news:

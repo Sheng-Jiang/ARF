@@ -18,11 +18,12 @@ import streamlit as st
 
 from webapp import data
 from webapp.auth import can_operate, render_operator_action_hint, require_role
+from webapp.book_views import render_pre_inception_notice
 from webapp.mobile import inject_mobile_css
 from webapp.ui import badge_computed, get_current_lang, render_context_bar, render_sidebar, tr
 
 st.set_page_config(
-    page_title=tr("ARF — AI CIO 投资总监驾驶舱", "ARF — AI CIO Executive Desk Cockpit"),
+    page_title=tr("ARF — 周一投委会", "ARF — Monday IC"),
     page_icon="💼",
     layout="wide",
 )
@@ -356,14 +357,8 @@ coverage_ends = [
 ]
 if _is_pre_inception and active_portfolio is not None:
     end_iso = as_of.isoformat()
-    st.info(
-        tr(
-            f"所选快照日期 **{as_of}** 早于组合建仓日 **{active_portfolio.inception_date}**；"
-            "以下组合按建仓成本平价展示（浮盈 = 0），回放将在建仓日之后激活。",
-            f"Selected snapshot **{as_of}** precedes portfolio inception **{active_portfolio.inception_date}**; "
-            "positions are held flat at inception cost (P&L = 0). Replay activates on/after inception.",
-        )
-    )
+    render_pre_inception_notice(active_portfolio.inception_date)
+    st.caption(tr("回放将在建仓日之后激活。", "Replay activates on/after inception."))
 elif not coverage_ends:
     end_iso = as_of.isoformat()
     if active_mtm is None:
@@ -558,12 +553,12 @@ tab_regime, tab_barometer, tab_book, tab_rebalance, tab_scorecard, tab_control =
     tr("📚 投资组合底仓与价值链结构", "📚 Portfolio Book & Value Chain Structure"),
     tr("📋 调仓指令与风控熔断", "📋 Rebalance Orders & Risk Clamps"),
     tr("🏆 分析师与策略计分卡", "🏆 Analyst & Strategy Scorecard"),
-    tr("🎮 CIO 指挥中心与数据同步", "🎮 CIO Control Center & Data Sync"),
+    tr("投委会操作与数据同步", "IC Controls & Data Sync"),
 ])
 
 # ── TAB 1: 宏观政体与 Pod 资本分配 ───────────────────────────────────────────
 with tab_regime:
-    st.subheader(tr("🌐 AI 产业宏观估值政体 (Macro AI Valuation Regime)", "🌐 Macro AI Valuation Regime"))
+    st.subheader(tr("宏观估值政体", "Macro Valuation Regime"))
 
     try:
         regime = data.load_regime_stats(as_of)
@@ -573,7 +568,7 @@ with tab_regime:
 
     regime_col1, regime_col2 = st.columns([2, 3])
     with regime_col1:
-        st.markdown(tr("#### 🌡️ 泡沫温度计与估值状态", "#### 🌡️ Bubble Thermometer & Valuation Regime"))
+        st.markdown(tr("#### 泡沫温度计与估值状态", "#### Bubble Thermometer & Valuation Regime"))
         if regime and regime["total_scored"]:
             froth_count = regime["froth_count"]
             median_gap = regime["median_gap"] or 0.0
@@ -631,7 +626,7 @@ with tab_regime:
             st.info(tr("所选日期没有可用的核心组合评分。", "No core-portfolio scores are available for the selected date."))
 
     with regime_col2:
-        st.markdown(tr("#### 🍰 多策略 Pod 资本分配权重 (Capital Slices)", "#### 🍰 Multi-Strategy Pod Capital Slices"))
+        st.markdown(tr("#### 多策略 Pod 资本分配权重 (Capital Slices)", "#### Multi-Strategy Pod Capital Slices"))
         pod_df = pd.DataFrame([
             {
                 "Pod": strategy.display_name or strategy.name,
@@ -660,7 +655,7 @@ with tab_regime:
 
 # ── TAB 2: 预测晴雨表与前瞻 Alpha ──────────────────────────────────────────
 with tab_barometer:
-    st.subheader(tr("🔮 4 层前瞻预测晴雨表与机会雷达 (Predictive Barometer)", "🔮 4-Layer Predictive Barometer & Opportunity Radar"))
+    st.subheader(tr("前瞻晴雨表与机会雷达", "Predictive Barometer & Opportunity Radar"))
     st.markdown(
         tr(
             """
@@ -1162,8 +1157,8 @@ with tab_book:
     if _mtm_by_id:
         st.subheader(
             tr(
-                "💼 双轨实盘模拟组合账本 (Live MTM Ledgers)",
-                "💼 Operational Portfolio Ledgers (Live MTM)",
+                "双轨实盘模拟组合账本 (Live MTM Ledgers)",
+                "Operational Portfolio Ledgers (Live MTM)",
             )
         )
         def _fmt_signed_money(amount: float, symbol: str) -> str:
@@ -1316,11 +1311,11 @@ with tab_book:
                 )
         st.divider()
 
-    st.subheader(tr("📚 量化回放模拟持仓与 5 层价值链分布 (arf.fund Simulation Book)", "📚 Quant Simulation Book & 5-Layer Value Chain Distribution (arf.fund)"))
+    st.subheader(tr("模拟持仓与五层价值链分布", "Simulation Book & 5-Layer Value Chain Exposure"))
     if cockpit is None or cockpit.positions.empty:
         st.info(tr("没有可展示的回放持仓：回放尚未完成或当前日期区间日线尚未同步。", "No replay positions to show yet: replay pending or recent bars not synced."))
     else:
-        st.markdown(tr(f"##### 📑 最后交易日持仓 · {cockpit.last_session}", f"##### 📑 Positions as of Last Session · {cockpit.last_session}"))
+        st.markdown(tr(f"##### 最后交易日持仓 · {cockpit.last_session}", f"##### Positions as of Last Session · {cockpit.last_session}"))
         shown = cockpit.positions.copy()
         weight_col = "Portfolio Weight" if "Portfolio Weight" in shown.columns else "组合权重"
         shown[weight_col] = shown[weight_col].map(lambda v: f"{v:+.1%}")
@@ -1328,8 +1323,8 @@ with tab_book:
 
         st.markdown(
             tr(
-                "##### 🍰 Jensen Huang 5 层价值链风险暴露",
-                "##### 🍰 Jensen Huang 5-Layer Value Chain Exposure",
+                "##### Jensen Huang 5 层价值链风险暴露",
+                "##### Jensen Huang 5-Layer Value Chain Exposure",
             )
         )
         fig_bar = px.bar(
@@ -1350,7 +1345,7 @@ with tab_book:
 
 # ── TAB 3: 调仓指令与风控熔断 ────────────────────────────────────────────────
 with tab_rebalance:
-    st.subheader(tr("📋 调仓指令与风控审计 (T+1 Execution Pipeline)", "📋 Rebalance Orders & Risk Audit (T+1 Execution Pipeline)"))
+    st.subheader(tr("调仓指令与风控熔断", "Rebalance Orders & Risk Clamps"))
     if cockpit is None:
         st.info(tr("没有可展示的调仓记录：回放尚未完成。", "No rebalance records to show: the replay has not completed."))
     else:
@@ -1363,7 +1358,7 @@ with tab_rebalance:
         )
         col_orders, col_clamps = st.columns([3, 2])
         with col_orders:
-            st.markdown(tr("##### 🎯 报单票据 (Orders)", "##### 🎯 Order Tickets (Orders)"))
+            st.markdown(tr("##### 报单票据 (Orders)", "##### Order Tickets"))
             if cockpit.order_note:
                 st.caption(cockpit.order_note)
             if cockpit.staged_orders.empty:
@@ -1371,7 +1366,7 @@ with tab_rebalance:
             else:
                 st.dataframe(cockpit.staged_orders, use_container_width=True, hide_index=True)
         with col_clamps:
-            st.markdown(tr("##### 🛡️ 主风控硬阈值触发日志 (Risk Clamps)", "##### 🛡️ Main Risk Hard-Limit Trigger Log (Risk Clamps)"))
+            st.markdown(tr("##### 主风控硬阈值触发日志", "##### Main Risk Hard-Limit Triggers"))
             if cockpit.clamps.empty:
                 st.info(tr("该周期没有触发风控阈值。", "No risk limits were triggered in this period."))
             else:
@@ -1381,7 +1376,7 @@ with tab_rebalance:
 
 # ── TAB 4: 分析师与策略计分卡 ────────────────────────────────────────────────
 with tab_scorecard:
-    st.subheader(tr("🏆 分析师与策略量化计分卡 (Scorecard)", "🏆 Analyst & Strategy Quantitative Scorecard"))
+    st.subheader(tr("分析师与策略计分卡", "Analyst & Strategy Scorecard"))
     st.caption(
         tr(
             "基于回放期间的前瞻预测与实际价格反馈（无前视偏误）统计：",
@@ -1401,7 +1396,7 @@ with tab_scorecard:
     else:
         col_analyst, col_strat = st.columns(2)
         with col_analyst:
-            st.markdown(tr("##### 🧑‍💼 分析师能力评估 (Analyst Performance)", "##### 🧑‍💼 Analyst Performance"))
+            st.markdown(tr("##### 分析师能力评估", "##### Analyst Performance"))
             analysts_score = pd.DataFrame([
                 {
                     "Analyst": row.name,
@@ -1422,7 +1417,7 @@ with tab_scorecard:
             )
         _pnl_col = f"P&L ({_sym.strip()})"
         with col_strat:
-            st.markdown(tr("##### 💼 策略 Pod 盈亏归因 (Strategy Attribution)", "##### 💼 Strategy Pod P&L Attribution"))
+            st.markdown(tr("##### 策略 Pod 盈亏归因", "##### Strategy Pod P&L Attribution"))
             strategy_score = pd.DataFrame([
                 {
                     "Strategy": row.name,
@@ -1445,7 +1440,7 @@ with tab_scorecard:
 
 # ── TAB 5: CIO 指挥中心与数据同步 ────────────────────────────────────────────
 with tab_control:
-    st.subheader(tr("🎮 CIO 控制中心与数据同步 (Control Center)", "🎮 CIO Control Center & Data Sync"))
+    st.subheader(tr("投委会操作与数据同步", "IC Controls & Data Sync"))
     st.caption(
         tr(
             "生产环境的数据源是 GCS 中的权威 arf.db；Lighthouse 定时把中国腿推送进同一对象。",
@@ -1480,7 +1475,7 @@ with tab_control:
     act_col1, act_col2, act_col3 = st.columns(3)
 
     with act_col1:
-        st.markdown(tr("#### ☁️ 1. 刷新权威数据", "#### ☁️ 1. Refresh Authoritative Data"))
+        st.markdown(tr("#### 1. 刷新权威数据", "#### 1. Refresh Authoritative Data"))
         st.caption(tr("GCS 模式：丢弃缓存并重新下载权威 arf.db。", "GCS mode: discard the cache and re-download the authoritative arf.db."))
         if st.button(
             tr("🔄 刷新数据", "🔄 Refresh Data"),
@@ -1544,7 +1539,7 @@ with tab_control:
             )
 
     with act_col2:
-        st.markdown(tr("#### ⚡ 2. 模拟实盘状态", "#### ⚡ 2. Paper Trading Status"))
+        st.markdown(tr("#### 2. 模拟实盘状态", "#### 2. Paper Trading Status"))
         st.caption(
             tr(
                 "本环境未部署持久化 paper fund；驾驶舱展示的是只读回放。",
@@ -1561,7 +1556,7 @@ with tab_control:
         )
 
     with act_col3:
-        st.markdown(tr("#### 📈 3. 重新回放", "#### 📈 3. Re-run Replay"))
+        st.markdown(tr("#### 3. 重新回放", "#### 3. Re-run Replay"))
         _leg_label_zh = "中国 A+H" if active_leg == "China" else "美股"
         _leg_label_en = "China A+HK" if active_leg == "China" else "US"
         if _is_pre_inception:
@@ -1615,7 +1610,7 @@ with tab_control:
             )
 
     st.divider()
-    st.markdown(tr("#### 🛡️ 风控冻结开关 (Session Kill-Switch)", "#### 🛡️ Session Kill-Switch"))
+    st.markdown(tr("#### 风控冻结开关", "#### Session Kill-Switch"))
     st.caption(
         tr(
             "本环境没有持久化账本，此开关只冻结当前浏览器会话中的驾驶舱操作；"
