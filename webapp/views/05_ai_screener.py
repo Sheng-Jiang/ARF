@@ -13,7 +13,7 @@ from webapp.mobile import inject_mobile_css
 from webapp.ui import render_sidebar, tr
 
 st.set_page_config(
-    page_title=tr("AI 智能选股器", "AI Stock Screener"),
+    page_title=tr("ARF — 多因子选股", "ARF — Stock Screener"),
     page_icon="🔍",
     layout="wide",
 )

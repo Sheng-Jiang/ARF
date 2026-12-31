@@ -49,7 +49,7 @@ def _fmt_text(val: object) -> str:
     return text if text else "—"
 
 st.set_page_config(
-    page_title=tr("ARF — 泡沫温度计", "ARF — Bubble Thermometer"),
+    page_title=tr("ARF — 宏观政体与温度计", "ARF — Regime & Thermometer"),
     layout="wide",
 )
 

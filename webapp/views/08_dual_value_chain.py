@@ -22,7 +22,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 is_en = get_current_lang() == "en"
 
-st.set_page_config(page_title=tr("ARF — 双价值链", "ARF — Dual Value Chain"), layout="wide")
+st.set_page_config(page_title=tr("ARF — 双价值链与冲击", "ARF — Value Chain & Shocks"), layout="wide")
 inject_mobile_css()
 
 _LEGEND_BELOW = dict(orientation="h", yanchor="top", y=-0.25, xanchor="left", x=0, font=dict(size=11))
@@ -364,7 +364,7 @@ else:
 
 # ── 3-Pole Causal Shock Simulator (networkx DAG) ─────────────────────────────
 st.divider()
-st.subheader(tr("🌐 三极因果冲击模拟器 (NetworkX DAG)", "🌐 3-Pole Causal Shock Simulator (NetworkX DAG)"))
+st.subheader(tr("三极因果冲击模拟器", "3-Pole Causal Shock Simulator"))
 st.caption(
     tr(
         "基于 config/value_chain.yaml 中的有向无环图（无 OWL / 无外部图库），确定性模拟美/中/欧五层供应链的滞后冲击传导。",

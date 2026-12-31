@@ -510,7 +510,7 @@ def render_ask_gemini(
     `section_key` namespaces the session_state cache so multiple pages don't collide.
     `label_intro` is the caption above the button explaining what cohort is covered.
     """
-    st.markdown(tr("### 🤖 Ask Gemini — 新闻与叙事补充", "### 🤖 Ask Gemini — News & Narrative"))
+    st.markdown(tr("### 新闻与叙事摘要", "### News & Narrative Digest"))
     badge_ai_draft()
     st.caption(label_intro)
 
@@ -525,6 +525,7 @@ def render_ask_gemini(
         )
         return
 
+    st.caption(tr(f"模型：{gemini.MODEL}", f"Model: {gemini.MODEL}"))
     cohort = gemini.cohort_for_overview(snapshot_df)
     if not cohort:
         st.warning(tr("该快照无评分股票，无法生成新闻摘要。", "No scored stocks in this snapshot — cannot generate a news summary."))

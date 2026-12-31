@@ -65,7 +65,7 @@ _LEAD_LAG_TEMPLATE_CSV = (
 )
 
 st.set_page_config(
-    page_title=tr("ARF — 智能投研台", "ARF — Intelligence Desk"),
+    page_title=tr("ARF — 备忘录与发布", "ARF — Publishing"),
     page_icon="🏛️",
     layout="wide",
 )
@@ -76,16 +76,16 @@ as_of = render_sidebar()
 st.title(tr("备忘录与发布", "Publishing"))
 st.caption(
     tr(
-        "面向家族办公室、VC 与企业战略的确定性投研输出台：Q1 旗舰备忘录数据包、10 分制尽调评分卡与严格时点回放审计。",
-        "Deterministic intelligence workbench for SFOs, VCs, and strategy desks: "
-        "Q1 Flagship Memo packs, 10-point diligence scorecards, and strict point-in-time replay audits.",
+        "面向家族办公室、VC 与企业战略的确定性投研输出台：季度备忘录、10 分制尽调评分卡与严格时点回放审计。",
+        "Deterministic publishing for SFOs, VCs, and strategy desks: quarterly memos, "
+        "10-point diligence scorecards, and strict point-in-time replay audits.",
     )
 )
 render_context_bar(as_of)
 badge_computed()
 
 tab_memo, tab_dd, tab_pit, tab_ll = st.tabs([
-    tr("📄 Q1 旗舰备忘录数据包", "📄 Q1 Flagship Memo Pack"),
+    tr("📄 季度备忘录", "📄 Quarterly Memo"),
     tr("🧪 尽调评分卡工坊", "🧪 Diligence Scorecard Studio"),
     tr("🔍 时点回放审计", "🔍 Point-in-Time Empirical Audit"),
     tr("🔗 CapEx→EPS 领先滞后研究", "🔗 CapEx→EPS Lead-Lag Study"),
@@ -249,15 +249,15 @@ def _load_memo_tables(target_date: date) -> tuple[pd.DataFrame, ...]:
         cur.close()
 
 
-# ── Tab 1: Q1 Flagship Memo Pack ──────────────────────────────────────────────
+# ── Tab 1: Quarterly Memo ─────────────────────────────────────────────────────
 with tab_memo:
     if as_of is None:
         st.info(tr("当前数据库暂无快照，请先运行管线。", "No snapshot available yet — run the pipeline first."))
     else:
         st.subheader(
             tr(
-                f"旗舰备忘录数据包 · 快照日期 {as_of.isoformat()}",
-                f"Flagship Memo Data Pack · Snapshot {as_of.isoformat()}",
+                f"季度备忘录 · 快照日期 {as_of.isoformat()}",
+                f"Quarterly Memo Data Pack · Snapshot {as_of.isoformat()}",
             )
         )
         try:
@@ -291,13 +291,13 @@ with tab_memo:
 
         c1, c2 = st.columns(2)
         with c1:
-            st.markdown(tr("##### 🌐 三极市场对比", "##### 🌐 3-Pole Comparison"))
+            st.markdown(tr("##### 三极市场对比", "##### 3-Pole Comparison"))
             st.dataframe(three_pole, use_container_width=True, hide_index=True)
         with c2:
-            st.markdown(tr("##### ⚖️ 泡沫 vs 偿付压力矩阵", "##### ⚖️ Froth vs. S-Flag Matrix"))
+            st.markdown(tr("##### 泡沫 vs 偿付压力矩阵", "##### Froth vs. S-Flag Matrix"))
             st.dataframe(froth_solvency, use_container_width=True, hide_index=True)
 
-        st.markdown(tr("##### 🏷️ 主题观察篮子汇总", "##### 🏷️ Theme Cohort Summary"))
+        st.markdown(tr("##### 主题观察篮子汇总", "##### Theme Cohort Summary"))
         st.dataframe(themes, use_container_width=True, hide_index=True)
 
         st.markdown(
@@ -309,7 +309,7 @@ with tab_memo:
         st.dataframe(vertical_scurves, use_container_width=True, hide_index=True)
 
         if not value_chain.empty:
-            st.markdown(tr("##### 🔗 价值链市值快照", "##### 🔗 Value-Chain Market-Cap Snapshot"))
+            st.markdown(tr("##### 价值链市值快照", "##### Value-Chain Market-Cap Snapshot"))
             st.dataframe(value_chain, use_container_width=True, hide_index=True)
 
         memo_md = render_memo_markdown(

@@ -315,6 +315,39 @@ def test_evaluate_portfolio_mtm_default_book_point_in_time_rotation():
     assert len(post_rot["trade_log"]) == 2
 
 
+def test_operational_book_mtm_prices_historical_trade_log_holdings(monkeypatch):
+    from webapp import book_views
+
+    book = load_cio_book(DEFAULT_CIO_BOOK_PATH)
+    assert book is not None
+    queried_tickers: tuple[str, ...] = ()
+
+    def _load_prices(tickers, start, end):
+        nonlocal queried_tickers
+        queried_tickers = tuple(tickers)
+        assert start == end == date(2026, 12, 27)
+        return {
+            "688008.SH": pd.DataFrame([
+                {"ticker": "688008.SH", "date": date(2026, 12, 27), "close": 100.0},
+            ]),
+        }
+
+    monkeypatch.setattr(book_views.data, "load_price_history", _load_prices)
+    monkeypatch.setattr(book_views.data, "get_db_version", lambda: "test-db-version")
+    book_views._cached_operational_book_mtms.clear()
+    try:
+        mtm_by_id = book_views.evaluate_operational_book_mtms(
+            book, pd.DataFrame(), date(2026, 12, 27)
+        )
+    finally:
+        book_views._cached_operational_book_mtms.clear()
+
+    assert "688008.SH" in queried_tickers
+    positions = mtm_by_id["cn_hk_100k"]["positions"]
+    historical_holding = positions[positions["ticker"] == "688008.SH"].iloc[0]
+    assert historical_holding["live_price"] == pytest.approx(100.0)
+
+
 def test_book_trade_and_ledger_invariants():
     from arf.cio_book import BookHolding, BookTrade, PortfolioBook
 
