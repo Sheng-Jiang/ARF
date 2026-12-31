@@ -119,6 +119,26 @@ class TestPoolConfigFallback:
         assert webapp_data.load_pool_membership().empty
 
 
+def test_latest_common_scored_date_requires_both_legs(wired):
+    wired.execute(
+        """
+        CREATE VIEW snapshots AS
+        SELECT DATE '2026-12-01' AS as_of_date, 'US' AS leg, 50.0 AS arf
+        UNION ALL
+        SELECT DATE '2026-12-01', 'China', 60.0
+        UNION ALL
+        SELECT DATE '2026-12-02', 'US', 55.0
+        UNION ALL
+        SELECT DATE '2026-12-03', 'China', 65.0
+        UNION ALL
+        SELECT DATE '2026-12-04', 'US', NULL
+        """
+    )
+
+    assert webapp_data.latest_common_scored_date(date(2026, 12, 5)) == date(2026, 12, 1)
+    assert webapp_data.latest_common_scored_date(date(2026, 11, 30)) is None
+
+
 class TestForecastAndSupplyChainLoading:
     def test_load_forecasts_and_supply_chain(self, wired):
         wired.execute(_SCHEMA_FORECASTS)

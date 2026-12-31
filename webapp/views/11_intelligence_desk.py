@@ -40,12 +40,29 @@ if selected is None:
     st.info(tr("请在左侧选择快照日期。", "Select a snapshot date in the sidebar."))
     st.stop()
 
-as_of = data.latest_scored_date(selected)
+try:
+    as_of = data.latest_common_scored_date(selected)
+except duckdb.Error as exc:
+    st.error(tr(f"无法查找双腿评分快照：{exc}", f"Unable to find a scored snapshot for both legs: {exc}"))
+    st.stop()
+
 if as_of is None:
-    st.info(tr("所选日期没有完整评分快照。", "The selected date has no complete scored snapshot."))
+    st.info(
+        tr(
+            "所选日期及之前没有同时完成美股与中国腿评分的快照。",
+            "No snapshot on or before the selected date has completed scoring for both US and China legs.",
+        )
+    )
     st.stop()
 
 st.title(tr("备忘录与发布", "Publishing"))
+if as_of != selected:
+    st.warning(
+        tr(
+            f"所选日期 **{selected}** 并非双腿完整评分日；本页使用最近的双腿评分快照 **{as_of}**。",
+            f"Selected date **{selected}** is not a fully scored date for both legs; using the latest common snapshot **{as_of}**.",
+        )
+    )
 render_context_bar(as_of)
 badge_computed("Memo & Briefing")
 
@@ -108,7 +125,7 @@ with memo_tab:
             include_tearsheet=include_tearsheet,
             shock_scenarios=default_shock_scenarios(),
         )
-    except (duckdb.Error, ValueError) as exc:
+    except (duckdb.Error, ValueError, OSError, KeyError) as exc:
         st.error(tr(f"无法生成备忘录：{exc}", f"Unable to generate memo: {exc}"))
     else:
         col1, col2 = st.columns(2)

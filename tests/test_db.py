@@ -1332,6 +1332,19 @@ class TestDiligenceAssessments:
         assert query_diligence_assessments(conn, verdict="no_go")["assessment_id"].tolist() == ["a3"]
         assert query_diligence_assessments(conn, limit=2)["assessment_id"].tolist() == ["a3", "a2"]
 
+    def test_archive_row_reconstructs_assessment_without_ticker(self, conn):
+        from webapp.diligence_views import _assessment_from_archive
+
+        original = self._sample_assessment(ticker=None)
+        save_diligence_assessment(conn, original, assessment_id="archived")
+        row = query_diligence_assessments(conn).iloc[0]
+
+        restored = _assessment_from_archive(row)
+        assert restored.ticker is None
+        assert restored.as_of_date == original.as_of_date
+        assert restored.weighted_score == original.weighted_score
+        assert restored.results == original.results
+
     def test_legacy_missing_table_returns_empty_canonical_df(self, tmp_path):
         legacy = duckdb.connect(str(tmp_path / "no_diligence_table.db"))
         try:
