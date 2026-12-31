@@ -13,6 +13,7 @@ from arf.health import (
     next_monday_utc,
 )
 from webapp import jobs
+from webapp.auth import require_role
 from webapp.data import (
     get_conn,
     list_dates,
@@ -34,6 +35,7 @@ st.set_page_config(
     layout="wide",
 )
 inject_mobile_css()
+require_role("operator", section_title=tr("系统管理", "System Administration"))
 st.title(tr("⚙️ 管理面板", "⚙️ System Administration"))
 st.caption(
     tr(

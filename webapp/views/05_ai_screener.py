@@ -5,6 +5,7 @@ import pandas as pd
 import streamlit as st
 
 from webapp import gemini
+from webapp.auth import can_operate, render_operator_action_hint
 
 # Local imports
 from webapp.data import _open_conn
@@ -18,7 +19,7 @@ st.set_page_config(
 )
 inject_mobile_css()
 
-st.title(tr("🔍 AI 智能多因子筛选器", "🔍 AI Multi-Factor Stock Screener"))
+st.title(tr("多因子选股", "Stock Screener"))
 st.caption(
     tr(
         "使用自然语言输入选股条件，由 Gemini 自动解析为 SQL 查询并实时跨板块筛选股票。",
@@ -150,7 +151,13 @@ api_key_enabled = gemini.is_enabled()
 
 col_btn, _ = st.columns([1, 4])
 with col_btn:
-    submit_button = st.button(tr("🚀 开始智能筛选", "🚀 Run AI Screen"), use_container_width=True, disabled=not api_key_enabled)
+    submit_button = (
+        st.button(tr("🚀 开始智能筛选", "🚀 Run AI Screen"), use_container_width=True, disabled=not api_key_enabled)
+        if can_operate()
+        else False
+    )
+if not can_operate() and api_key_enabled:
+    render_operator_action_hint(tr("AI 智能选股（Gemini 实时解析）", "AI Stock Screener (live Gemini SQL generation)"))
 
 if not api_key_enabled:
     st.info(
@@ -161,7 +168,7 @@ if not api_key_enabled:
     )
     st.stop()
 
-if submit_button and query_input.strip():
+if submit_button and can_operate() and query_input.strip():
     with st.spinner(tr("Gemini 正在解析选股逻辑并检索数据库...", "Gemini is parsing the screening logic and querying the database...")):
         api_key = gemini.os.environ["GEMINI_API_KEY"]
 
@@ -178,6 +185,14 @@ if submit_button and query_input.strip():
                 tr(
                     "❌ AI 解析选股逻辑失败，请尝试用更清晰的指标词汇描述。",
                     "❌ AI failed to parse the screening logic. Try describing it with clearer indicator terms.",
+                )
+            )
+            st.code(sql_query)
+        elif not (validation := gemini.validate_screener_sql(sql_query))[0]:
+            st.error(
+                tr(
+                    f"❌ 生成的 SQL 未通过安全校验：{validation[1]}",
+                    f"❌ Generated SQL failed safety validation: {validation[1]}",
                 )
             )
             st.code(sql_query)

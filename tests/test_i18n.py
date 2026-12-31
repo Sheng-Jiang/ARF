@@ -58,10 +58,13 @@ def test_no_legacy_pages_directory_and_views_exist():
             assert Path("webapp", spec["path"]).is_file(), f"Missing view: {spec['path']}"
 
 
-def test_app_navigation_preserves_switcher_across_views():
+def test_app_navigation_preserves_switcher_across_views(monkeypatch):
     from pathlib import Path
 
     from streamlit.util import calc_hash
+
+    monkeypatch.setenv("DATA_SOURCE", "local")
+    monkeypatch.setenv("ARF_AUTH_MODE", "local_operator")
 
     # st.navigation identifies each page by calc_hash(url_path), so AppTest's
     # public switch_page() (which hashes the script path) cannot address pages
@@ -70,11 +73,15 @@ def test_app_navigation_preserves_switcher_across_views():
     # upgrade that stops honouring _page_hash fails loudly instead of silently
     # re-testing the default page.
     cases = {
-        "valuation-leaderboard": "Valuation Leaderboard",
-        "bubble-thermometer": "Bubble Thermometer",
-        "dual-value-chain": "Dual Value Chain — Market Cap Comparison",
-        "ai-screener": "AI Multi-Factor Stock Screener",
-        "research-note": "Generate Comprehensive Research Report",
+        "valuation-leaderboard": "Coverage",
+        "bubble-thermometer": "Regime & Thermometer",
+        "dual-value-chain": "Value Chain & Shocks",
+        "ai-screener": "Stock Screener",
+        "research-note": "Company Workspace",
+        "book-cn-hk": "China A+HK Book",
+        "book-us": "US Book",
+        "lab-mandate-replay": "Mandate Replay",
+        "lab-audits": "Empirical & Lead-Lag Audits",
     }
     app_path = Path(__file__).resolve().parents[1] / "webapp" / "app.py"
     at = AppTest.from_file(app_path, default_timeout=30)

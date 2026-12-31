@@ -17,8 +17,9 @@ import plotly.express as px
 import streamlit as st
 
 from webapp import data
+from webapp.auth import can_operate, render_operator_action_hint, require_role
 from webapp.mobile import inject_mobile_css
-from webapp.ui import get_current_lang, render_sidebar, tr
+from webapp.ui import badge_computed, get_current_lang, render_context_bar, render_sidebar, tr
 
 st.set_page_config(
     page_title=tr("ARF — AI CIO 投资总监驾驶舱", "ARF — AI CIO Executive Desk Cockpit"),
@@ -27,6 +28,7 @@ st.set_page_config(
 )
 
 inject_mobile_css()
+require_role("operator", section_title=tr("AI CIO 投资总监驾驶舱", "AI CIO Executive Desk"))
 
 st.markdown(
     """
@@ -46,8 +48,8 @@ st.markdown(
 
 st.title(
     tr(
-        "💼 AI CIO 投资总监驾驶舱 (Autonomous AI CIO Cockpit)",
-        "💼 AI CIO Executive Desk (Autonomous AI CIO Cockpit)",
+        "周一投委会",
+        "Monday IC",
     )
 )
 st.caption(
@@ -84,6 +86,8 @@ if as_of != selected_date:
             f"using the latest fully scored snapshot **{as_of}** below.",
         )
     )
+render_context_bar(as_of)
+badge_computed()
 
 try:
     import yaml
@@ -1449,6 +1453,9 @@ with tab_control:
             "pushes the China leg into the same object on a schedule.",
         )
     )
+    _is_operator = can_operate()
+    if not _is_operator:
+        render_operator_action_hint(tr("数据同步与前瞻计算写回", "Data sync and forecast persistence"))
 
     st.session_state.setdefault("cio_halted", False)
     halted = bool(st.session_state["cio_halted"])
@@ -1475,7 +1482,11 @@ with tab_control:
     with act_col1:
         st.markdown(tr("#### ☁️ 1. 刷新权威数据", "#### ☁️ 1. Refresh Authoritative Data"))
         st.caption(tr("GCS 模式：丢弃缓存并重新下载权威 arf.db。", "GCS mode: discard the cache and re-download the authoritative arf.db."))
-        if st.button(tr("🔄 刷新数据", "🔄 Refresh Data"), use_container_width=True, disabled=halted):
+        if st.button(
+            tr("🔄 刷新数据", "🔄 Refresh Data"),
+            use_container_width=True,
+            disabled=halted or not _is_operator,
+        ):
             with st.spinner(tr("正在刷新…", "Refreshing…")):
                 report: dict[str, SyncResult] = {}
                 if os.getenv("DATA_SOURCE", "local").lower() == "gcs":
@@ -1569,7 +1580,11 @@ with tab_control:
                     f"Window {start_iso} → {end_iso}{_cap_suffix_en}, {len(replay_universe)} {_leg_label_en} AI names.",
                 )
             )
-        if st.button(tr("🚀 重新运行回放", "🚀 Re-run Replay"), use_container_width=True, disabled=halted):
+        if st.button(
+            tr("🚀 重新运行回放", "🚀 Re-run Replay"),
+            use_container_width=True,
+            disabled=halted or not _is_operator,
+        ):
             st.cache_data.clear()
             st.rerun()
 
@@ -1579,7 +1594,7 @@ with tab_control:
         if st.button(
             tr("🔮 计算并保存前瞻晴雨表", "🔮 Compute & Save Predictive Barometer"),
             use_container_width=True,
-            disabled=halted,
+            disabled=halted or not _is_operator,
         ):
             with st.spinner(tr("正在计算 4 层前瞻预测晴雨表…", "Computing the 4-layer predictive barometer…")):
                 from arf.forecast import generate_forecasts_for_universe
@@ -1613,11 +1628,20 @@ with tab_control:
     c_halt1, c_halt2 = st.columns([1, 4])
     with c_halt1:
         if halted:
-            if st.button(tr("✅ 解除冻结", "✅ Unfreeze"), use_container_width=True):
+            if st.button(
+                tr("✅ 解除冻结", "✅ Unfreeze"),
+                use_container_width=True,
+                disabled=not _is_operator,
+            ):
                 st.session_state["cio_halted"] = False
                 st.rerun()
         else:
-            if st.button(tr("🛑 冻结本会话", "🛑 Freeze This Session"), type="primary", use_container_width=True):
+            if st.button(
+                tr("🛑 冻结本会话", "🛑 Freeze This Session"),
+                type="primary",
+                use_container_width=True,
+                disabled=not _is_operator,
+            ):
                 st.session_state["cio_halted"] = True
                 st.rerun()
     with c_halt2:

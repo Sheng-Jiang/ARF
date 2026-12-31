@@ -16,7 +16,7 @@ st.set_page_config(
 )
 inject_mobile_css()
 
-st.title(tr("📝 一键生成综合研报", "📝 Generate Comprehensive Research Report"))
+st.title(tr("个股工作台", "Company Workspace"))
 st.caption(
     tr(
         "一键生成包含 ARF 快照概览、泡沫温度计趋势、Top 5 中国 A+H 股策略回测与 Gemini AI 综合研判的独立 HTML 研报。",

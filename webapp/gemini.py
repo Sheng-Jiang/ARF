@@ -868,6 +868,73 @@ Output:
 SELECT s.ticker, s.name, s.arf, s.decile, s.layer, t.technical_score FROM snapshots s JOIN technical_metrics t ON s.ticker = t.ticker AND s.as_of_date = t.as_of_date WHERE s.as_of_date = '2026-05-28' AND s.layer = 'L2' ORDER BY s.arf DESC
 """
 
+_SCREENER_ALLOWED_TABLES = frozenset({"snapshots", "technical_metrics"})
+_SCREENER_FORBIDDEN_SQL = re.compile(
+    r"\b("
+    r"attach|detach|copy|export|import|install|load|pragma|call|execute|"
+    r"create|insert|update|delete|drop|alter|replace|truncate|grant|revoke|"
+    r"checkpoint|vacuum|use|"
+    r"read_text|read_text_auto|read_csv|read_csv_auto|read_parquet|read_json|"
+    r"read_json_auto|read_ndjson|read_ndjson_auto|read_blob|read_xlsx|"
+    r"parquet_scan|parquet_metadata|parquet_schema|csv_scan|json_scan|"
+    r"glob|sniff_csv|sqlite_scan|sqlite_attach|postgres_scan|postgres_attach|"
+    r"mysql_scan|mysql_attach|iceberg_scan|iceberg_metadata|delta_scan|"
+    r"http_get|http_post|httpfs|duckdb_settings|current_setting|query_table|query"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def validate_screener_sql(sql: str) -> tuple[bool, str | None]:
+    """Validate LLM-generated screener SQL before executing it on DuckDB.
+
+    Enforces: a single read-only SELECT/WITH statement, no dangerous keywords or
+    file/network table functions, and every table referenced after FROM/JOIN is
+    either one of the two screener tables or a CTE defined in the query.
+    Returns ``(is_valid, reason)``.
+    """
+    raw = (sql or "").strip()
+    if not raw or raw.startswith("--"):
+        return False, "Query is empty or an error placeholder."
+    cleaned = re.sub(r"/\*.*?\*/", " ", raw, flags=re.DOTALL)
+    cleaned = re.sub(r"--[^\n]*", " ", cleaned).strip()
+    if not cleaned:
+        return False, "Query is empty after removing comments."
+    body = cleaned[:-1].rstrip() if cleaned.endswith(";") else cleaned
+    if ";" in body:
+        return False, "Multiple SQL statements are not allowed."
+    if not re.match(r"^\s*(select|with)\b", body, re.IGNORECASE):
+        return False, "Only read-only SELECT/WITH queries are allowed."
+
+    masked = re.sub(r"'(?:[^']|'')*'", "''", body)
+    bad_match = _SCREENER_FORBIDDEN_SQL.search(masked)
+    if bad_match:
+        return False, f"Forbidden SQL keyword or function: {bad_match.group(0)}"
+    # DuckDB resolves path-like string literals as file tables (e.g. FROM '/app/x.toml').
+    if re.search(r"'(?:[^']|'')*(?:/|\\\\)[^']*'", body):
+        return False, "Path-like string literals are not allowed."
+
+    cte_names = {
+        m.group(1).lower()
+        for m in re.finditer(
+            r"(?:\bwith\b|,)\s*([a-zA-Z_]\w*)\s*(?:\([^)]*\))?\s+as\s*\(",
+            masked,
+            re.IGNORECASE,
+        )
+    }
+    for m in re.finditer(r"\b(?:from|join)\s+([^\s,;()]+)", masked, re.IGNORECASE):
+        token = m.group(1).strip().strip('"`').lower()
+        if not token or token.startswith("'"):
+            return False, "Table names cannot be string literals."
+        parts = [p.strip('"`') for p in token.split(".")]
+        table = parts[-1]
+        if len(parts) > 1 and parts[-2] not in ("main", "memory"):
+            return False, f"Schema-qualified table access is not allowed: {m.group(1)}"
+        if table not in _SCREENER_ALLOWED_TABLES and table not in cte_names:
+            return False, f"Table not allowed for screening: {m.group(1)}"
+    return True, None
+
+
 def parse_nlp_screener_query(
     api_key: str,
     query: str,

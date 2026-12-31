@@ -27,7 +27,7 @@ inject_mobile_css()
 
 _LEGEND_BELOW = dict(orientation="h", yanchor="top", y=-0.25, xanchor="left", x=0, font=dict(size=11))
 
-st.title(tr("双价值链市值对比", "Dual Value Chain — Market Cap Comparison"))
+st.title(tr("双价值链与冲击", "Value Chain & Shocks"))
 
 # ── 静态回退数据（2026-06-05 收盘，来自原始报告）─────────────────────────────
 _FALLBACK_LAYERS = [

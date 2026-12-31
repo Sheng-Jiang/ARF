@@ -4,7 +4,15 @@ import streamlit as st
 from arf.health import calibration_check, coverage_report
 from webapp.data import load_news_signals, load_snapshot, load_universe_dynamic
 from webapp.mobile import inject_mobile_css, is_mobile
-from webapp.ui import get_current_lang, render_ask_gemini, render_sidebar, top5_display_df, tr
+from webapp.ui import (
+    badge_computed,
+    get_current_lang,
+    render_ask_gemini,
+    render_context_bar,
+    render_sidebar,
+    top5_display_df,
+    tr,
+)
 
 inject_mobile_css()
 
@@ -72,6 +80,8 @@ if as_of is None:
 
 # Re-read language after sidebar render in case toggled
 is_en = get_current_lang() == "en"
+render_context_bar(as_of)
+badge_computed()
 
 df = load_snapshot(as_of)
 pool_df = (
@@ -222,7 +232,7 @@ if not _hot_df.empty:
         ),
         "ARF": _hot_df["arf"].map(lambda v: f"{v:.1f}" if _pd.notna(v) else "—"),
         tr("风控", "Flags"): [
-            "⚠" if bool(s) else ""
+            "⚠" if (_pd.notna(s) and bool(s)) else ""
             for s in (_hot_df["solvency_stress_flag"] if "solvency_stress_flag" in _hot_df.columns else [False] * len(_hot_df))
         ],
         tr("来源说明", "Source / Note"): [

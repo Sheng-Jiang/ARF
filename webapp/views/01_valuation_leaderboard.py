@@ -73,7 +73,7 @@ X-axis E-score = AI exposure, Y-axis V-score = valuation stretch, both percentil
 """,
 )
 
-st.title(tr("🧮 估值榜单", "🧮 Valuation Leaderboard"))
+st.title(tr("覆盖池与估值", "Coverage"))
 st.caption(
     tr(
         "按ARF分数排名。D1 = AI叙事估值拉伸最大。红色行 = D1，橙色 = D2，绿色 = D8–D10。★ = 泡沫预警。",
