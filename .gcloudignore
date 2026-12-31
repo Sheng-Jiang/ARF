@@ -15,4 +15,5 @@ docs
 .coverage
 .DS_Store
 .env
+.streamlit/secrets.toml
 
