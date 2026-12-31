@@ -5,6 +5,7 @@ from pathlib import Path
 import streamlit as st
 
 from webapp.data import _open_conn
+from webapp.diligence_views import render_diligence_studio
 from webapp.mobile import inject_mobile_css
 from webapp.ui import render_sidebar, tr
 
@@ -28,6 +29,9 @@ st.caption(
 as_of = render_sidebar()
 if as_of is None:
     st.stop()
+
+with st.expander(tr("尽调评分卡", "Diligence Scorecard"), expanded=False):
+    render_diligence_studio(as_of)
 
 # ── Configuration ────────────────────────────────────────────────────────────
 st.sidebar.divider()

@@ -1,10 +1,4 @@
-"""Streamlit Page: AI Chief Investment Officer (CIO) Executive Cockpit.
-
-The cockpit replays the ARF mandate over the US leg with the native
-`arf.fund` backtest engine and renders the last session of that replay: the book,
-the orders, the risk clamps and the scorecard. Nothing on this page is a
-hardcoded sample — if the replay cannot run, the page says so.
-"""
+"""Monday Investment Committee: deterministic decisions and human sign-off."""
 
 from __future__ import annotations
 
@@ -29,7 +23,7 @@ st.set_page_config(
 )
 
 inject_mobile_css()
-require_role("operator", section_title=tr("AI CIO 投资总监驾驶舱", "AI CIO Executive Desk"))
+require_role("operator", section_title=tr("周一投委会", "Monday IC"))
 
 st.markdown(
     """
@@ -95,14 +89,12 @@ try:
     from pydantic import ValidationError
 
     from arf.cio import (
-        build_cockpit,
         cn_hk_mandate_path,
         default_mandate_path,
         fetch_benchmark,
         filter_complete_replay_universe,
         normalize_prices_to_currency,
         replay_window,
-        run_replay,
         us_mandate_path,
     )
     from arf.cio_book import (
@@ -154,12 +146,6 @@ for _p in _portfolios_list:
             ),
         )
     )
-_MODE_OPTIONS.append(
-    (
-        "ls_benchmark",
-        tr("⚖️ ARF 美股多空基准 ($100K · 120D)", "⚖️ ARF US L/S Benchmark ($100K · 120D)"),
-    )
-)
 _mode_labels = dict(_MODE_OPTIONS)
 active_mode = st.radio(
     tr("组合与模拟委托", "Portfolio & Simulation Mandate"),
@@ -170,11 +156,7 @@ active_mode = st.radio(
     key="cio_portfolio_mode",
 )
 
-active_portfolio = (
-    get_portfolio(_cio_book_top, active_mode)
-    if active_mode != "ls_benchmark"
-    else None
-)
+active_portfolio = get_portfolio(_cio_book_top, active_mode)
 if active_portfolio is not None:
     if active_portfolio.mandate_path:
         mandate_path = _REPO_ROOT / active_portfolio.mandate_path
@@ -226,27 +208,6 @@ benchmark_ticker = spec.benchmark
 @st.cache_data(ttl=3600, show_spinner=False)
 def _cached_benchmark(ticker: str, start_iso: str, end_iso: str) -> pd.DataFrame:
     return fetch_benchmark(ticker, date.fromisoformat(start_iso), date.fromisoformat(end_iso))
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def _cached_replay(
-    snapshots_df: pd.DataFrame,
-    price_items: tuple[tuple[str, pd.DataFrame], ...],
-    mandate: str,
-    universe: tuple[str, ...],
-    start: str,
-    end: str,
-    forecasts_df: pd.DataFrame | None = None,
-):
-    return run_replay(
-        snapshots_df=snapshots_df,
-        prices=dict(price_items),
-        mandate_path=mandate,
-        universe=list(universe),
-        start=start,
-        end=end,
-        forecasts_df=forecasts_df,
-    )
 
 
 _CURRENCY_SYMBOLS = {
@@ -431,29 +392,10 @@ else:
         except Exception as exc:  # noqa: BLE001 — a missing benchmark blocks the replay
             st.error(tr(f"无法获取 {benchmark_ticker} 基准数据，回放暂停：{exc}", f"Unable to fetch {benchmark_ticker} benchmark data; replay paused: {exc}"))
 
+# Historical mandate replay is isolated in Lab → Mandate Replay.
+# Monday IC uses live operational MTM and deterministic decision controls only.
 replay = None
 cockpit = None
-if benchmark_ticker in prices and replay_universe and end_iso >= start_iso:
-    try:
-        with st.spinner(tr(f"正在回放 {spec.name} 委托…", f"Replaying the {spec.name} mandate…")):
-            replay = _cached_replay(
-                data.load_snapshot_history(),
-                tuple(sorted(prices.items())),
-                str(mandate_path),
-                replay_universe,
-                start_iso,
-                end_iso,
-                forecasts_df=data.load_forecast_history(as_of),
-            )
-            cockpit = build_cockpit(
-                replay,
-                snapshot_df=snapshot_df,
-                spec_path=mandate_path,
-                lang=get_current_lang(),
-                currency=base_currency,
-            )
-    except Exception as exc:  # noqa: BLE001 — surface the real failure
-        st.error(tr(f"回放失败：{exc}", f"Replay failed: {exc}"))
 
 
 # ---------------------------------------------------------------------------

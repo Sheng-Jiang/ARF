@@ -42,9 +42,9 @@ require_role("viewer", section_title=tr("技术指标与策略回测", "Technica
 st.title(tr("技术与策略回测", "Strategy Backtest"))
 badge_computed()
 st.caption(tr(
-    "融合技术指标 (MAs/MACD/RSI/ATR)、筹码分布 (CYQ) 及 Backtrader 历史回测的一站式量化研究平台 — 支持 A股 / 港股 / 美股",
+    "融合技术指标 (MAs/MACD/RSI/ATR)、筹码分布 (CYQ) 的量化研究与历史回测平台 — 支持 A股 / 港股 / 美股",
     "A one-stop quantitative research platform combining technical indicators (MAs/MACD/RSI/ATR), "
-    "chip distribution (CYQ) and Backtrader historical backtests — covering A-shares / HK / US",
+    "chip distribution (CYQ), and historical backtests — covering A-shares / HK / US",
 ))
 
 # ── Regulatory and Compliance Safety Disclaimer ──────────────────────────────────
@@ -558,7 +558,7 @@ if run_button:
             "in the left sidebar to allow enough backtest history.",
         ))
     else:
-        with st.spinner(tr("Backtrader 正在执行历史回测与参数网格搜索...", "Backtrader is running the historical backtest and parameter grid search...")):
+        with st.spinner(tr("正在执行历史回测与参数网格搜索...", "Running the historical backtest and parameter grid search...")):
             try:
                 # We rename columns to match Backtrader requirements in run_backtrader
                 results_df = run_backtrader(backtest_df, strategy_schema, bt_params)

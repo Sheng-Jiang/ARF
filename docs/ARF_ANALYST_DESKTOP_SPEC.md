@@ -1,7 +1,7 @@
 # ARF Operational Analyst Desktop & IAM Specification (`v1.0`)
 
 > **Status:** Draft Specification for Review (`2026-12-31`)  
-> **Scope:** UI/UX restructuring, role-based OIDC IAM (Google OAuth + Microsoft Entra ID), simulation isolation, and Anthropic *AI Investment Firm* workflow controls — **zero new analytical engines**.  
+> **Scope:** UI/UX restructuring, role-based OIDC IAM (Google OAuth only), simulation isolation, and Anthropic *AI Investment Firm* workflow controls — **zero new analytical engines**.
 > **References:**  
 > - Approved Proposal (`arf_operational_desktop_proposal.md`)  
 > - Anthropic, *The AI Investment Firm: How leading firms are rebuilding around AI* (`docs/The AI Investment firm.pdf`)  
@@ -14,7 +14,7 @@
 
 ### 1.1 Objectives
 1. **Replace demo navigation with an analyst's operating workflow:** Re-organize the 10 existing Streamlit views (`6,531` LOC across `webapp/views/`) around *daily/weekly/monthly cadence* and *institutional seats* (`Today`, `Books`, `Research`, `Risk & Regime`, `Decisions & Publishing`, `Lab`, `Operations`).
-2. **Add first-class OIDC IAM (Google OAuth + Microsoft Entra ID):** Authenticate users inside the same Streamlit app (`stock.thekingfilter.com`) using native Streamlit OIDC (`streamlit[auth]` / `Authlib`), mapping authenticated identities to deterministic roles (`guest`, `viewer`, `operator`).
+2. **Add first-class OIDC IAM (Google OAuth):** Authenticate users inside the same Streamlit app (`stock.thekingfilter.com`) using native Streamlit OIDC (`streamlit[auth]` / `Authlib`), mapping authenticated identities to deterministic roles (`guest`, `viewer`, `operator`). Microsoft Entra ID is explicitly deferred.
 3. **Fence off simulations, live ledgers, and operator controls behind IAM:** Move all backtests and synthetic replays (`$100K L/S` mandate replay, Point-in-Time audit, Lead-Lag study, Backtrader backtest) into **`Lab (Simulation)` behind IAM**, and restrict **Decisions (`Monday IC`)**, **Operations**, and paid API/job triggers to **`operator`**.
 4. **Make *The AI Investment Firm* Ch. 5 controls visible:** Clearly distinguish deterministic code outputs (`[Computed]`) from LLM-generated prose (`[Draft · Review Required]`), display point-in-time provenance (`as_of`, snapshot revision, GCS book generation) on every screen, and surface the human sign-off chain.
 5. **Preserve English-first (`en`) default & deep-link compatibility:** Keep `en` as the default language with `?lang=zh` deep-linking and sidebar toggle intact, and preserve existing `url_path` slugs.
@@ -26,16 +26,16 @@
 
 ---
 
-## 2. IAM & Access Control Specification (Google OAuth + Microsoft Entra ID)
+## 2. IAM & Access Control Specification (Google OAuth)
 
 ### 2.1 Why Native Streamlit 1.68 OIDC (`st.login` / `st.user`)
 `arf-webapp` already runs **Streamlit `1.68.0`** on Cloud Run (`--allow-unauthenticated`, custom domain `https://stock.thekingfilter.com`), which includes native multi-provider OpenID Connect via `Authlib>=1.3.2`:
 - Keeps `/_stcore/health` returning `HTTP 200` for Cloud Run startup/liveness probes without IAP/proxy bypass rules.
-- Supports **Google OAuth** and **Microsoft Entra ID** side-by-side in one app with signed, chunked encrypted session cookies (`30-day` expiry), automatic OIDC `state`/`nonce` verification, and automatic CORS/XSRF enforcement.
+- Supports **Google OAuth** in one app with signed, chunked encrypted session cookies (`30-day` expiry), automatic OIDC `state`/`nonce` verification, and automatic CORS/XSRF enforcement.
 - Allows **tiered in-app routing** (public Track A research visibility if enabled, or 100% sign-in gated via a single env flag, while keeping `Books`, `Lab`, `Decisions`, and `Operations` strictly behind IAM inside the same app).
 
 > [!WARNING]
-> **Streamlit 1.68 Provider Naming Constraint:** `streamlit.auth_util.validate_auth_credentials()` explicitly rejects underscores (`_`) in provider names with `StreamlitAuthError`. Provider blocks MUST be named **`[auth.google]`** and **`[auth.entra]`** (never `entra_id` or `azure_ad`).
+> **Streamlit 1.68 Provider Naming Constraint:** `streamlit.auth_util.validate_auth_credentials()` explicitly rejects underscores (`_`) in provider names with `StreamlitAuthError`. The Google provider block MUST be named **`[auth.google]`** (never `google_oauth`).
 
 ### 2.2 OIDC Configuration & Cloud Run Secret Mount
 
@@ -55,21 +55,13 @@ client_id = "<google-client-id>.apps.googleusercontent.com"
 client_secret = "<google-client-secret>"
 server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
 
-[auth.entra]
-client_id = "<entra-application-client-id>"
-client_secret = "<entra-client-secret-value>"
-server_metadata_url = "https://login.microsoftonline.com/<tenant-id-or-common>/v2.0/.well-known/openid-configuration"
-client_kwargs = { "prompt" = "select_account" }
 ```
 
-*(Either `[auth.google]`, `[auth.entra]`, or both may be present; `webapp/auth.py` dynamically renders login buttons for every configured provider in `st.secrets["auth"]`.)*
+*(The Google provider block is currently the only supported provider. `webapp/auth.py` renders login controls for configured providers in `st.secrets["auth"]`; Microsoft Entra support is deferred.)*
 
 3. **Provider Redirect URI Registration:**
    - **Google Cloud Console** (`APIs & Services → Credentials → OAuth 2.0 Client ID`, Web application):
      - Authorized redirect URI: `https://stock.thekingfilter.com/oauth2callback` (plus `http://localhost:8501/oauth2callback` for local OIDC testing).
-   - **Microsoft Entra Admin Center** (`App registrations → Authentication → Web`):
-     - Redirect URI: `https://stock.thekingfilter.com/oauth2callback`
-     - ID tokens enabled; Supported account types: Single-tenant (`<tenant-id>`) or Multi-tenant (`organizations` / `common`) restricted by email/domain allowlist below.
 
 ### 2.3 Role Model & Authorization Policy (`webapp/auth.py`)
 
@@ -80,7 +72,7 @@ flowchart TD
     Mode -->|"enforced (default in DATA_SOURCE=gcs)"| LoggedIn{"st.user.is_logged_in?"}
     LoggedIn -->|"No"| PubFlag{"ARF_PUBLIC_READ == true?"}
     PubFlag -->|"Yes (default)"| Guest["Role: guest (Public Research Only)"]
-    PubFlag -->|"No"| Gate["Full-Screen Sign-In Gate (Google / Entra)"]
+    PubFlag -->|"No"| Gate["Full-Screen Google Sign-In Gate"]
     LoggedIn -->|"Yes"| MatchOp{"Email in ARF_OPERATOR_EMAILS?"}
     MatchOp -->|"Yes"| OpReal["Role: operator (Full Desk + Mutations)"]
     MatchOp -->|"No"| MatchView{"Email/Domain in ARF_VIEWER_EMAILS or ARF_ALLOWED_DOMAINS?"}
@@ -93,7 +85,7 @@ flowchart TD
 | Role | Who | Navigation & Capability Scope |
 | :--- | :--- | :--- |
 | **`guest`** | Unauthenticated visitor (when `ARF_PUBLIC_READ=true`) | Read-only access to public Track A sense-making views: **Morning Brief (market & hotspot summary only — live portfolio holdings/NAV hidden)**, **Coverage**, **Regime & Thermometer**, **Value Chain & Shocks**, and **Publishing (precomputed memos)**. Cannot see `Books`, `Lab`, `Monday IC`, or `Operations`; cannot invoke live LLM/job buttons. |
-| **`viewer`** | Signed-in partner, advisor, or prospective LP matching `ARF_VIEWER_EMAILS` or `ARF_ALLOWED_DOMAINS` (or `"*"` if any verified Google/Entra login is permitted as viewer) | Everything in `guest` **plus** read-only access to **Books (`China A+HK ¥100K` & `US $10K` ledgers, NAV curves, trade logs)**, **Company Workspace (saved diligence archive)**, and **Lab (`$100K L/S` Mandate Simulation, Point-in-Time Replay Audit, CapEx→EPS Lead-Lag Study, Strategy Backtest)**. All state-mutating & paid-compute buttons disabled. |
+| **`viewer`** | Signed-in partner, advisor, or prospective LP matching `ARF_VIEWER_EMAILS` or `ARF_ALLOWED_DOMAINS` (or `"*"` if any verified Google login is permitted as viewer) | Everything in `guest` **plus** read-only access to **Books (`China A+HK ¥100K` & `US $10K` ledgers, NAV curves, trade logs)**, **Company Workspace (saved diligence archive)**, and **Lab (`$100K L/S` Mandate Simulation, Point-in-Time Replay Audit, CapEx→EPS Lead-Lag Study, Strategy Backtest)**. All state-mutating & paid-compute buttons disabled. |
 | **`operator`** | Owner / CIO matching `ARF_OPERATOR_EMAILS` | Full desktop access: **Monday IC** (Decision Packet, 3-Veto sign-off, GCS book publish status), **Operations** (Cloud Run pipeline trigger, WSJ/NYT press sync, Dual-Cloud DB sync, health/calibration gates, skill registry), **saving Diligence Scorecards**, **live Gemini regeneration**, and **Open-World Discovery agent runs**. |
 
 #### Environment Configuration Variables
@@ -104,10 +96,10 @@ flowchart TD
 | `ARF_PUBLIC_READ` | `true` | `true` | `true` allows `guest` access to public research views; `false` requires OIDC sign-in before rendering *any* page. |
 | `ARF_OPERATOR_EMAILS` | *(required in prod)* | `local@localhost` | Comma-separated case-insensitive operator emails (e.g. `sheng@...`). |
 | `ARF_VIEWER_EMAILS` | `""` | `""` | Comma-separated viewer emails (`*` grants `viewer` to any signed-in OIDC user with verified email). |
-| `ARF_ALLOWED_DOMAINS` | `""` | `""` | Comma-separated email domains automatically granted `viewer` upon sign-in (with Entra `email` / `preferred_username` claim normalization). |
+| `ARF_ALLOWED_DOMAINS` | `""` | `""` | Comma-separated email domains automatically granted `viewer` upon Google sign-in. |
 
 #### Defense-in-Depth Enforcement Rules
-1. **Email Claim Verification:** Normalize `(st.user.get("email") or st.user.get("preferred_username") or "").strip().lower()`. For Google OIDC, require `st.user.get("email_verified") is True`. For Entra ID (which omits `email_verified` on organizational v2.0 ID tokens), require non-empty `tid` (tenant ID) + `oid` claims and restrict `preferred_username` fallback strictly to organizational tokens (or configure Entra optional `email` claim).
+1. **Email Claim Verification:** Normalize `st.user.get("email", "") .strip().lower()`. For Google OIDC, require `st.user.get("email_verified") is True`. Microsoft Entra token handling is deferred and must not be enabled without a separate implementation/review.
 2. **Router Exclusion (`webapp/app.py`):** `_build_pages(lang, role)` omits pages above the caller's `role`. Streamlit's `st.navigation()` does not register omitted pages, blocking URL-slug probing.
 3. **Top-of-View Guard:** Every view with `min_role != "guest"` calls `require_role("viewer")` or `require_role("operator")` immediately after `st.set_page_config()`. If unauthorized, it renders a clean sign-in / insufficient-permission card and calls `st.stop()`.
 4. **Action-Level Guard:** Shared helpers `can_operate() -> bool` gate every paid/mutating button (`Ask Gemini` regeneration, `Generate Research Synthesis`, `Trigger Agent Discovery`, `Save Diligence Assessment`, `Trigger Pipeline`, `Sync Cloud Data`, `Persist DB`).
@@ -183,7 +175,7 @@ Two lightweight HTML pill helpers in `webapp/ui.py`:
 
 ### 4.3 Sidebar Account & Session Card (`webapp/auth.py`)
 Rendered in `app.py` right above `render_language_switcher()`:
-- **When signed out (`guest`):** Compact caption `Guest · Public Research View` + **`Sign in with Google`** / **`Sign in with Microsoft`** buttons (for configured providers).
+- **When signed out (`guest`):** Compact caption `Guest · Public Research View` + **`Sign in with Google`**.
 - **When signed in (`viewer` / `operator`):** Displays `👤 <name or email>` + role pill (`Operator` or `Viewer`) + **`Sign out`** button.
 - **When in local dev (`local_operator`):** Displays `🛠️ Local Dev · Operator` caption.
 
@@ -224,7 +216,7 @@ Rendered in `app.py` right above `render_language_switcher()`:
 | :--- | :---: | :--- |
 | `pyproject.toml` & `uv.lock` | Modify | Upgrade `streamlit>=1.53` → `streamlit[auth]>=1.68` in `[project.optional-dependencies].webapp` so `Authlib` ships in Docker and `.venv`. |
 | `cloudbuild.yaml` | Modify | Add `ARF_AUTH_MODE=enforced` and mount `/app/.streamlit/secrets.toml=arf-webapp-auth-secrets:latest` alongside `GEMINI_API_KEY`. `public_read` and the role allowlists live in `[auth_policy]` inside the mounted secret (defaults: `public_read = true`, empty allowlists) so flipping them needs no rebuild; any non-blank `ARF_*` env var still overrides the secret. |
-| `webapp/auth.py` | **New** | `AuthContext`, `get_auth_context()`, `has_role()`, `require_role()`, `can_operate()`, `render_account_sidebar()`, provider discovery (`google`, `entra`), fail-closed `gcs` check, and `local_operator` dev fallback. |
+| `webapp/auth.py` | **New** | `AuthContext`, `get_auth_context()`, `has_role()`, `require_role()`, `can_operate()`, `render_account_sidebar()`, Google provider discovery, fail-closed `gcs` check, and `local_operator` dev fallback. |
 | `webapp/ui.py` | Modify | Add `render_context_bar()`, `badge_computed()`, `badge_ai_draft()`, `render_pre_inception_notice()`; rename `Ask Gemini` heading to `News & Narrative Digest` with `[Draft · Review Required]` badge and `can_operate()` gate on regeneration buttons. |
 | `webapp/app.py` | Modify | Update browser title to `ARF — AI Analyst Desk`, wire `get_auth_context()` + `render_account_sidebar()`, replace 4-group `_PAGES` with role-filtered 7-group `_build_pages(lang, role)`. |
 | `webapp/book_views.py` | **New** | Shared `render_operational_book(portfolio_id)` extracted from `10_cio_desk.py` Tab 3 + 5-Layer / 30%-Sub-Factor sleeve compliance check (decoupled from `arf.fund` replay). |
@@ -244,7 +236,7 @@ Rendered in `app.py` right above `render_language_switcher()`:
 | `webapp/views/11_intelligence_desk.py` | Modify | Refactor into **`Publishing`**: Quarterly Memo Pack, Weekly Delta Briefing, HTML/MD downloads (`can_operate()` gate on live custom shock runs if heavy). |
 | `webapp/views/12_lab_mandate_replay.py` | **New** | **`Mandate Replay ($100K L/S)`** (`require_role("viewer")`): `arf.fund` US L/S replay, T+1 orders & risk clamps, analyst/strategy scorecard, bannered `🧪 Simulation — Not Live Capital`. |
 | `webapp/views/13_lab_audits.py` | **New** | **`Empirical & Lead-Lag Audits`** (`require_role("viewer")`): Point-in-Time Empirical Audit + CapEx→EPS Lead-Lag Study extracted from `11_intelligence_desk.py` Tabs 3–4. |
-| `tests/test_auth.py` | **New** | Unit & `AppTest` suite covering `guest` / `viewer` / `operator` / `unauthorized` resolution, Google `email_verified` & Entra `tid`/`oid` checks, fail-closed `DATA_SOURCE=gcs` behavior, router exclusion per role, and action-level `can_operate()` gating. |
+| `tests/test_auth.py` | **New** | Unit & `AppTest` suite covering `guest` / `viewer` / `operator` / `unauthorized` resolution, Google `email_verified` checks, fail-closed `DATA_SOURCE=gcs` behavior, router exclusion per role, and action-level `can_operate()` gating. Microsoft Entra tests are deferred. |
 | `tests/test_i18n.py` | Modify | Update expected page titles for preserved `url_path` slugs (`Coverage`, `Regime & Thermometer`, `Value Chain & Shocks`, `Stock Screener`, `Company Workspace`) and add role-filtered nav assertions. |
 
 ---
@@ -259,7 +251,7 @@ Rendered in `app.py` right above `render_language_switcher()`:
    - With `DATA_SOURCE=gcs` and missing/broken `secrets.toml`, `get_auth_context().role` is **`guest`** (or `unauthorized` if `ARF_PUBLIC_READ=false`), **never `operator`**.
    - A `guest` session cannot navigate to `book-cn-hk`, `book-us`, `cio-desk`, `lab-mandate-replay`, `lab-audits`, `technical-backtest`, or `system-admin` (neither in sidebar nor via `_page_hash` direct URL).
    - A `viewer` session can read both `Books` and all 3 `Lab` pages, but cannot reach `cio-desk` (`Monday IC`) or `system-admin` (`Pipeline & Governance`), and sees no active mutation/regeneration buttons.
-   - Provider validation rejects underscore provider keys and renders login buttons dynamically for `[auth.google]` and `[auth.entra]`.
+   - Provider validation rejects underscore provider keys and renders the Google login button for `[auth.google]`.
 3. **Performance & Separation Invariant:**
    - Loading `Morning Brief`, `China A+HK Book`, or `US Book` executes **zero** `arf.fund` historical backtest replays (`arf.cio.run_replay` is imported/called only inside `12_lab_mandate_replay.py`).
 4. **Demo-Removal Audit:**
@@ -280,8 +272,8 @@ Rendered in `app.py` right above `render_language_switcher()`:
 ## 9. Final Confirmations Before Starting PR 1
 
 1. **`ARF_PUBLIC_READ` default in production (`stock.thekingfilter.com`):**
-   - Spec defaults to `ARF_PUBLIC_READ=true` (unauthenticated visitors see public Track A research views — `Coverage`, `Regime & Thermometer`, `Value Chain & Shocks`, `Publishing`, and the public half of `Morning Brief` — while **`Books`**, **`Lab`**, **`Monday IC`**, **`Operations`**, and **all LLM/job buttons** sit strictly behind Google/Entra IAM).
-   - Flipping `ARF_PUBLIC_READ=false` gates **100% of the app** behind the Google/Entra sign-in screen. Which default do you want for `cloudbuild.yaml`?
+   - Spec defaults to `ARF_PUBLIC_READ=true` (unauthenticated visitors see public Track A research views — `Coverage`, `Regime & Thermometer`, `Value Chain & Shocks`, `Publishing`, and the public half of `Morning Brief` — while **`Books`**, **`Lab`**, **`Monday IC`**, **`Operations`**, and **all LLM/job buttons** sit strictly behind Google IAM).
+   - Flipping `ARF_PUBLIC_READ=false` gates **100% of the app** behind the Google sign-in screen. Which default do you want for `cloudbuild.yaml`?
 2. **Operator email(s) for `ARF_OPERATOR_EMAILS`:**
    - Should we read operator/viewer allowlists from environment variables (`ARF_OPERATOR_EMAILS`, `ARF_VIEWER_EMAILS`, `ARF_ALLOWED_DOMAINS`) or also include a non-secret `config/iam_policy.yaml` in git (or inside the mounted `secrets.toml` `[auth_policy]` block so email addresses stay private out of git)? *(Recommended: `[auth_policy]` inside `secrets.toml` with env-var override, so personal emails never sit in git history.)*
 

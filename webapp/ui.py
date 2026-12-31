@@ -505,7 +505,7 @@ def render_ask_gemini(
     section_key: str,
     label_intro: str,
 ) -> None:
-    """Render the "Ask Gemini" button + per-stock expandable cards.
+    """Render the Gemini-backed narrative summary + per-stock expandable cards.
 
     `section_key` namespaces the session_state cache so multiple pages don't collide.
     `label_intro` is the caption above the button explaining what cohort is covered.
@@ -553,7 +553,7 @@ def render_ask_gemini(
     btn_label = (
         tr(f"🔄 重新生成最新新闻（{len(cohort)} 只）", f"🔄 Regenerate Latest News ({len(cohort)} tickers)")
         if cached_report
-        else tr(f"✨ 询问 Gemini（{len(cohort)} 只股票）", f"✨ Ask Gemini ({len(cohort)} tickers)")
+        else tr(f"生成新闻摘要（{len(cohort)} 只股票）", f"Generate News Summary ({len(cohort)} tickers)")
     )
 
     if can_operate():
