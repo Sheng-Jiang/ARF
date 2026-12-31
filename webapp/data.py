@@ -400,6 +400,23 @@ def latest_scored_date(as_of: date, leg: str = "US") -> date | None:
     return row[0] if row else None
 
 
+def latest_common_scored_date(as_of: date) -> date | None:
+    """Newest snapshot date on or before *as_of* scored for both universe legs."""
+    row = _open_conn().execute(
+        """
+        SELECT as_of_date
+        FROM snapshots
+        WHERE as_of_date <= ? AND leg IN ('US', 'China') AND arf IS NOT NULL
+        GROUP BY as_of_date
+        HAVING COUNT(DISTINCT leg) = 2
+        ORDER BY as_of_date DESC
+        LIMIT 1
+        """,
+        [as_of],
+    ).fetchone()
+    return row[0] if row else None
+
+
 def db_signature() -> str:
     """A cheap fingerprint used as part of replay cache keys."""
     row = _open_conn().execute(

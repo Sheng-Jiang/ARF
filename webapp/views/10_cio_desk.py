@@ -1,10 +1,4 @@
-"""Streamlit Page: AI Chief Investment Officer (CIO) Executive Cockpit.
-
-The cockpit replays the ARF mandate over the US leg with the native
-`arf.fund` backtest engine and renders the last session of that replay: the book,
-the orders, the risk clamps and the scorecard. Nothing on this page is a
-hardcoded sample — if the replay cannot run, the page says so.
-"""
+"""Monday Investment Committee: deterministic decisions and human sign-off."""
 
 from __future__ import annotations
 
@@ -18,7 +12,6 @@ import streamlit as st
 
 from webapp import data
 from webapp.auth import can_operate, render_operator_action_hint, require_role
-from webapp.book_views import render_pre_inception_notice
 from webapp.mobile import inject_mobile_css
 from webapp.ui import badge_computed, get_current_lang, render_context_bar, render_sidebar, tr
 
@@ -29,7 +22,7 @@ st.set_page_config(
 )
 
 inject_mobile_css()
-require_role("operator", section_title=tr("AI CIO 投资总监驾驶舱", "AI CIO Executive Desk"))
+require_role("operator", section_title=tr("周一投委会", "Monday IC"))
 
 st.markdown(
     """
@@ -57,9 +50,7 @@ st.caption(
     tr(
         "由 AI-CIO Supervisory Brain 驱动的对冲基金管理中心：回放 ARF Thematic 委托，"
         "展示真实持仓、调仓指令、风控熔断与分析师计分卡。",
-        "Hedge-fund management center driven by the AI-CIO Supervisory Brain: replays the "
-        "ARF Thematic mandate and shows real positions, rebalance orders, risk clamps and "
-        "analyst scorecards.",
+        "Review live operational books, investment proposals, and committee controls.",
     )
 )
 
@@ -68,49 +59,13 @@ if selected_date is None:
     st.info(tr("👈 请在左侧边栏选择快照日期。", "👈 Select a snapshot date in the left sidebar."))
     st.stop()
 
-as_of = data.latest_scored_date(selected_date)
-if as_of is None:
-    st.error(
-        tr(
-            f"{selected_date} 及之前的快照都没有完成评分（ARF 为空），无法回放。",
-            f"No snapshot on or before {selected_date} has completed scoring (ARF is empty); "
-            "the replay cannot run.",
-        )
-    )
-    st.stop()
-if as_of != selected_date:
-    st.warning(
-        tr(
-            f"快照 **{selected_date}** 尚未完成评分（ARF 为空），"
-            f"以下使用最近一个完成评分的快照 **{as_of}**。",
-            f"Snapshot **{selected_date}** has not completed scoring (ARF is empty); "
-            f"using the latest fully scored snapshot **{as_of}** below.",
-        )
-    )
-render_context_bar(as_of)
-badge_computed()
-
 try:
     import yaml
     from pydantic import ValidationError
 
-    from arf.cio import (
-        build_cockpit,
-        cn_hk_mandate_path,
-        default_mandate_path,
-        fetch_benchmark,
-        filter_complete_replay_universe,
-        normalize_prices_to_currency,
-        replay_window,
-        run_replay,
-        us_mandate_path,
-    )
-    from arf.cio_book import (
-        CURRENCY_SYMBOLS as _BOOK_CURRENCY_SYMBOLS,
-    )
+    from arf.cio import cn_hk_mandate_path, default_mandate_path, us_mandate_path
     from arf.cio_book import (
         evaluate_portfolio_mtm,
-        extract_snapshot_fx_rates,
         get_portfolio,
         load_cio_book,
         resolve_cio_book_path,
@@ -119,9 +74,9 @@ try:
 except Exception as exc:  # noqa: BLE001 — the page must explain a broken install
     st.error(
         tr(
-            "AI CIO 内部模块 `arf.fund` 加载失败。"
+            "AI CIO 内部模块加载失败。"
             f"请确认本地安装完整（例如 `pip install -e '.[webapp]'`）后重试。\n\n`{exc}`",
-            "Unable to import the internal `arf.fund` module for the AI CIO cockpit. "
+            "Unable to import the internal CIO modules. "
             f"Verify your installation (e.g. `pip install -e '.[webapp]'`) and retry.\n\n`{exc}`",
         )
     )
@@ -137,6 +92,34 @@ except (ValidationError, ValueError, yaml.YAMLError) as exc:
             f"Could not parse `config/cio_book.yaml`: {exc}",
         )
     )
+
+_available_portfolios = _cio_book_top.portfolios if _cio_book_top is not None else []
+_selected_mode = st.session_state.get("cio_portfolio_mode")
+if _selected_mode not in {portfolio.id for portfolio in _available_portfolios}:
+    _selected_mode = _available_portfolios[0].id if _available_portfolios else ""
+_selected_portfolio = get_portfolio(_cio_book_top, _selected_mode)
+_scoring_leg = _selected_portfolio.leg if _selected_portfolio is not None else "US"
+
+as_of = data.latest_scored_date(selected_date, leg=_scoring_leg)
+if as_of is None:
+    st.error(
+        tr(
+            f"{selected_date} 及之前的 {_scoring_leg} 腿快照都没有完成评分（ARF 为空）。",
+            f"No {_scoring_leg} snapshot on or before {selected_date} has completed scoring (ARF is empty).",
+        )
+    )
+    st.stop()
+if as_of != selected_date:
+    st.warning(
+        tr(
+            f"{_scoring_leg} 腿快照 **{selected_date}** 尚未完成评分（ARF 为空），"
+            f"以下使用最近一个完成评分的快照 **{as_of}**。",
+            f"{_scoring_leg} snapshot **{selected_date}** has not completed scoring (ARF is empty); "
+            f"using the latest fully scored snapshot **{as_of}** below.",
+        )
+    )
+render_context_bar(as_of)
+badge_computed()
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _is_en_ui = get_current_lang() == "en"
@@ -154,12 +137,6 @@ for _p in _portfolios_list:
             ),
         )
     )
-_MODE_OPTIONS.append(
-    (
-        "ls_benchmark",
-        tr("⚖️ ARF 美股多空基准 ($100K · 120D)", "⚖️ ARF US L/S Benchmark ($100K · 120D)"),
-    )
-)
 _mode_labels = dict(_MODE_OPTIONS)
 active_mode = st.radio(
     tr("组合与模拟委托", "Portfolio & Simulation Mandate"),
@@ -170,11 +147,7 @@ active_mode = st.radio(
     key="cio_portfolio_mode",
 )
 
-active_portfolio = (
-    get_portfolio(_cio_book_top, active_mode)
-    if active_mode != "ls_benchmark"
-    else None
-)
+active_portfolio = get_portfolio(_cio_book_top, active_mode)
 if active_portfolio is not None:
     if active_portfolio.mandate_path:
         mandate_path = _REPO_ROOT / active_portfolio.mandate_path
@@ -182,15 +155,9 @@ if active_portfolio is not None:
         mandate_path = cn_hk_mandate_path()
     else:
         mandate_path = us_mandate_path()
-    base_currency = active_portfolio.currency.upper()
-    base_symbol = _BOOK_CURRENCY_SYMBOLS.get(base_currency, f"{base_currency} ")
-    benchmark_ticker = active_portfolio.benchmark
     active_leg = active_portfolio.leg
 else:
     mandate_path = default_mandate_path()
-    base_currency = "USD"
-    base_symbol = "$"
-    benchmark_ticker = "SPY"
     active_leg = "US"
 
 if not mandate_path.exists():
@@ -202,52 +169,6 @@ try:
 except Exception as exc:  # noqa: BLE001
     st.error(tr(f"无法加载基金委托 ({mandate_path}): {exc}", f"Unable to load fund mandate ({mandate_path}): {exc}"))
     st.stop()
-
-if (
-    active_portfolio is not None
-    and active_portfolio.benchmark.strip().upper() != spec.benchmark.strip().upper()
-):
-    st.warning(
-        tr(
-            f"组合基准 `{active_portfolio.benchmark}` 与委托文件基准 `{spec.benchmark}` 不一致；"
-            f"回放将统一使用委托基准 `{spec.benchmark}`。",
-            f"Portfolio benchmark `{active_portfolio.benchmark}` differs from mandate benchmark "
-            f"`{spec.benchmark}`; replay uses `{spec.benchmark}` as the single source of truth.",
-        )
-    )
-benchmark_ticker = spec.benchmark
-
-
-# ---------------------------------------------------------------------------
-# Replay (cached; the inputs are the frames the page already loaded)
-# ---------------------------------------------------------------------------
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def _cached_benchmark(ticker: str, start_iso: str, end_iso: str) -> pd.DataFrame:
-    return fetch_benchmark(ticker, date.fromisoformat(start_iso), date.fromisoformat(end_iso))
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def _cached_replay(
-    snapshots_df: pd.DataFrame,
-    price_items: tuple[tuple[str, pd.DataFrame], ...],
-    mandate: str,
-    universe: tuple[str, ...],
-    start: str,
-    end: str,
-    forecasts_df: pd.DataFrame | None = None,
-):
-    return run_replay(
-        snapshots_df=snapshots_df,
-        prices=dict(price_items),
-        mandate_path=mandate,
-        universe=list(universe),
-        start=start,
-        end=end,
-        forecasts_df=forecasts_df,
-    )
-
 
 _CURRENCY_SYMBOLS = {
     "USD": "$",
@@ -283,37 +204,6 @@ def _price_symbol(ticker: object, currency: object = None) -> str:
 
 
 snapshot_df = data.load_snapshot(as_of)
-snap_fx_rates = extract_snapshot_fx_rates(snapshot_df)
-
-if active_portfolio is not None and active_leg == "China":
-    leg_rows = snapshot_df[snapshot_df["leg"] == "China"] if "leg" in snapshot_df.columns else snapshot_df
-    if "cohort" in leg_rows.columns:
-        leg_rows = leg_rows[leg_rows["cohort"].fillna("core").isin(["core", "newcomer"])]
-    leg_rows = leg_rows[leg_rows["ticker"].astype(str).str.endswith((".SH", ".SZ", ".HK"))]
-else:
-    leg_rows = snapshot_df[snapshot_df["leg"] == "US"] if "leg" in snapshot_df.columns else snapshot_df
-    if "cohort" in leg_rows.columns:
-        leg_rows = leg_rows[leg_rows["cohort"].fillna("core").isin(["core", "newcomer"])]
-
-if active_portfolio is not None:
-    _warmup_start = active_portfolio.inception_date - timedelta(days=3)
-    _rolling_floor = as_of - timedelta(days=365)
-    _window_capped_365 = _rolling_floor > _warmup_start
-    load_start_dt = max(_warmup_start, _rolling_floor)
-    start_iso = load_start_dt.isoformat()
-    _is_pre_inception = as_of < active_portfolio.inception_date
-else:
-    _window_capped_365 = False
-    start_iso = replay_window(as_of, days=120)[0]
-    load_start_dt = date.fromisoformat(start_iso)
-    _is_pre_inception = False
-
-universe = tuple(sorted(leg_rows["ticker"].dropna().unique()))
-prices_raw = (
-    data.load_price_history(universe, load_start_dt, as_of)
-    if (not _is_pre_inception and load_start_dt <= as_of)
-    else {}
-)
 
 # Build latest MTM price map for operational portfolios from loaded DuckDB bars.
 _all_book_tickers: tuple[str, ...] = tuple(
@@ -347,124 +237,13 @@ for _p in _portfolios_list:
     )
 active_mtm = _mtm_by_id.get(active_mode)
 
-prices: dict[str, pd.DataFrame] = {}
-replay_universe: tuple[str, ...] = universe
-dropped_replay: list[str] = []
-# The ARF price table can lag the snapshot date (a Sunday snapshot, or a run
-# whose fetch failed). End the replay on the last date every name has a bar.
-coverage_ends = [
-    frame["date"].max() for frame in prices_raw.values() if not frame.empty
-]
-if _is_pre_inception and active_portfolio is not None:
-    end_iso = as_of.isoformat()
-    render_pre_inception_notice(active_portfolio.inception_date)
-    st.caption(tr("回放将在建仓日之后激活。", "Replay activates on/after inception."))
-elif not coverage_ends:
-    end_iso = as_of.isoformat()
-    if active_mtm is None:
-        st.error(
-            tr(
-                f"所选区间没有 {benchmark_ticker} 对应的日线数据，回放无法运行。",
-                f"No daily bars in the selected window for {benchmark_ticker}; the replay cannot run.",
-            )
-        )
-    else:
-        st.info(
-            tr(
-                "当前数据库暂未同步建仓日以来的全部日线，下方优先展示实时持仓账本（MTM）。",
-                "Recent daily bars since inception are not yet synced into DuckDB; showing the live MTM portfolio ledger below.",
-            )
-        )
-else:
-    end_iso = pd.Timestamp(min(coverage_ends)).date().isoformat()
-    if end_iso < start_iso:
-        st.info(
-            tr(
-                f"本地/云端日线覆盖至 **{end_iso}**（早于模拟起点 {start_iso}）；"
-                "周度管道同步后将自动运行 `arf.fund` 回放，下方展示实时持仓账本（MTM）。",
-                f"Daily bars cover through **{end_iso}** (before simulation start {start_iso}); "
-                "`arf.fund` replay will activate automatically after the weekly sync. Showing live MTM ledger below.",
-            )
-        )
-    else:
-        if _window_capped_365 and active_portfolio is not None:
-            st.caption(
-                tr(
-                    f"回放窗口受滚动 365 天上限约束，起点为 **{start_iso}**（组合建仓日 {active_portfolio.inception_date}）。",
-                    f"Rolling 365D replay cap active: replay starts at **{start_iso}** "
-                    f"(portfolio inception {active_portfolio.inception_date}).",
-                )
-            )
-        if end_iso < as_of.isoformat():
-            st.caption(
-                tr(
-                    f"日线覆盖至 **{end_iso}**（快照日 {as_of}），回放在此截止。",
-                    f"Daily bars cover through **{end_iso}** (snapshot date {as_of}); the replay ends there.",
-                )
-            )
-        try:
-            benchmark = _cached_benchmark(benchmark_ticker, start_iso, end_iso)
-            if benchmark is None or benchmark.empty:
-                raise RuntimeError(tr(f"{benchmark_ticker} 没有返回任何交易日", f"{benchmark_ticker} returned no trading days"))
-            align_dates = [pd.Timestamp(d).date() for d in benchmark["date"].tolist()]
-            prices = normalize_prices_to_currency(
-                prices_raw,
-                target_currency=base_currency,
-                fx_rates=snap_fx_rates,
-                align_dates=align_dates,
-            )
-            prices[benchmark_ticker] = benchmark
-            _req_dates = [
-                d for d in align_dates if date.fromisoformat(start_iso) <= d <= date.fromisoformat(end_iso)
-            ]
-            _kept_replay, dropped_replay = filter_complete_replay_universe(
-                universe, prices, _req_dates
-            )
-            replay_universe = tuple(_kept_replay)
-            if dropped_replay:
-                st.caption(
-                    tr(
-                        f"已从回放池跳过 {len(dropped_replay)} 只日线不完整/停牌超 3 日标的：{', '.join(dropped_replay)}",
-                        f"Skipped {len(dropped_replay)} incomplete/suspended (>3D gap) ticker(s) from replay: {', '.join(dropped_replay)}",
-                    )
-                )
-        except Exception as exc:  # noqa: BLE001 — a missing benchmark blocks the replay
-            st.error(tr(f"无法获取 {benchmark_ticker} 基准数据，回放暂停：{exc}", f"Unable to fetch {benchmark_ticker} benchmark data; replay paused: {exc}"))
-
-replay = None
-cockpit = None
-if benchmark_ticker in prices and replay_universe and end_iso >= start_iso:
-    try:
-        with st.spinner(tr(f"正在回放 {spec.name} 委托…", f"Replaying the {spec.name} mandate…")):
-            replay = _cached_replay(
-                data.load_snapshot_history(),
-                tuple(sorted(prices.items())),
-                str(mandate_path),
-                replay_universe,
-                start_iso,
-                end_iso,
-                forecasts_df=data.load_forecast_history(as_of),
-            )
-            cockpit = build_cockpit(
-                replay,
-                snapshot_df=snapshot_df,
-                spec_path=mandate_path,
-                lang=get_current_lang(),
-                currency=base_currency,
-            )
-    except Exception as exc:  # noqa: BLE001 — surface the real failure
-        st.error(tr(f"回放失败：{exc}", f"Replay failed: {exc}"))
-
-
 # ---------------------------------------------------------------------------
 # KPI cards
 # ---------------------------------------------------------------------------
 
-kpis = cockpit.kpis if cockpit is not None else {}
-_sym = kpis.get("currency_symbol", base_symbol) if kpis else base_symbol
 _mtm_sum = active_mtm["summary"] if active_mtm is not None else None
 
-col1, col2, col3, col4, col5, col6 = st.columns(6)
+col1, col2, col3, col4 = st.columns(4)
 with col1:
     if _mtm_sum is not None:
         st.metric(
@@ -477,12 +256,7 @@ with col1:
             ),
         )
     else:
-        st.metric(
-            tr("💰 基金总净值 (NAV)", "💰 Fund NAV"),
-            f"{_sym}{kpis['nav']:,.0f}" if kpis else "—",
-            f"{kpis['total_return']:+.2%}" if kpis else None,
-            help=tr("回放窗口期末清算资产总值", "Total liquidation value at the end of the replay window"),
-        )
+        st.metric(tr("实盘组合净值", "Operational NAV"), "—")
 with col2:
     if _mtm_sum is not None:
         st.metric(
@@ -492,12 +266,7 @@ with col2:
             help=tr("未投入现金 / 组合总净值", "Cash reserve / Operational NAV"),
         )
     else:
-        st.metric(
-            tr("💵 现金储备", "💵 Cash Reserve"),
-            f"{_sym}{kpis['cash']:,.0f}" if kpis else "—",
-            f"{kpis['cash_pct']:.1%}" if kpis and kpis.get("cash_pct") is not None else None,
-            help=tr("现金 / NAV", "Cash / NAV"),
-        )
+        st.metric(tr("现金储备", "Cash Reserve"), "—")
 with col3:
     if _mtm_sum is not None:
         st.metric(
@@ -507,52 +276,24 @@ with col3:
             help=tr("持仓市值 / 组合总净值", "Market value / Operational NAV"),
         )
     else:
-        st.metric(
-            tr("⚖️ 净敞口", "⚖️ Net Exposure"),
-            f"{kpis['net_exposure']:+.1%}" if kpis and kpis.get("net_exposure") is not None else "—",
-            f"Gross {kpis['gross_exposure']:.1%}" if kpis and kpis.get("gross_exposure") is not None else None,
-            help=tr("多头市值减空头市值；括号内为总敞口", "Long market value minus short market value; gross exposure shown as delta"),
-        )
+        st.metric(tr("投入比例", "Invested Ratio"), "—")
 with col4:
     st.metric(
-        tr("🎯 超额收益 (Alpha)", "🎯 Excess Return (Alpha)"),
-        f"{kpis['excess_return']:+.2%}" if kpis else "—",
-        f"vs {benchmark_ticker} {kpis['benchmark_return']:+.2%}" if kpis else None,
-        help=tr("量化回放总收益减去基准收益", "Quant replay total return minus benchmark total return"),
-    )
-with col5:
-    st.metric(
-        tr("📊 夏普比率", "📊 Sharpe Ratio"),
-        f"{kpis['sharpe']:.2f}" if kpis else "—",
-        tr("年化", "Annualized"),
-        help=tr("年化超额回报 / 波动率 (Sharpe ratio)", "Annualized excess return / volatility (Sharpe ratio)"),
-    )
-with col6:
-    st.metric(
-        tr("🛡️ 最大回撤", "🛡️ Max Drawdown"),
-        f"{kpis['max_drawdown']:.2%}" if kpis else "—",
-        tr(f"{kpis['n_cycles']} 次调仓", f"{kpis['n_cycles']} rebalances") if kpis else None,
-        help=tr("回放窗口内的峰谷回撤", "Peak-to-trough drawdown within the replay window"),
-    )
-
-if cockpit is not None:
-    st.caption(
-        tr(
-            f"回放窗口 {start_iso} → {end_iso} · 最后交易日 **{cockpit.last_session}** · "
-            f"{kpis.get('n_orders', 0)} 笔成交",
-            f"Replay window {start_iso} → {end_iso} · Last session **{cockpit.last_session}** · "
-            f"{kpis.get('n_orders', 0)} fills",
-        )
+        tr("已实现盈亏", "Realized P&L"),
+        (
+            f"{_mtm_sum['currency_symbol']}{_mtm_sum['realized_pnl']:,.2f}"
+            if _mtm_sum is not None
+            else "—"
+        ),
+        help=tr("已平仓交易的累计盈亏", "Cumulative profit and loss from closed trades"),
     )
 
 st.divider()
 
-tab_regime, tab_barometer, tab_book, tab_rebalance, tab_scorecard, tab_control = st.tabs([
+tab_regime, tab_barometer, tab_book, tab_control = st.tabs([
     tr("🌐 宏观政体与 Pod 资本分配", "🌐 Macro Regime & Pod Capital Allocation"),
     tr("🔮 预测晴雨表与前瞻 Alpha", "🔮 Predictive Barometer & Forward Alpha"),
-    tr("📚 投资组合底仓与价值链结构", "📚 Portfolio Book & Value Chain Structure"),
-    tr("📋 调仓指令与风控熔断", "📋 Rebalance Orders & Risk Clamps"),
-    tr("🏆 分析师与策略计分卡", "🏆 Analyst & Strategy Scorecard"),
+    tr("📚 实盘账本", "Operational Book"),
     tr("投委会操作与数据同步", "IC Controls & Data Sync"),
 ])
 
@@ -829,38 +570,19 @@ with tab_barometer:
     cio_book = _cio_book_top
 
     book_held = book_held_tickers(cio_book)
-    replay_held: list[str] = []
-    if cockpit is not None and not cockpit.positions.empty:
-        ticker_col = "Ticker" if "Ticker" in cockpit.positions.columns else "代码"
-        if ticker_col in cockpit.positions.columns:
-            replay_held = cockpit.positions[ticker_col].dropna().astype(str).tolist()
-
     selected_book_path: str | None = None
     use_default_book = False
-    held_list: list[str] | None = replay_held
+    held_list: list[str] | None = []
     if book_held:
-        book_mode = st.radio(
-            tr("哨兵监控组合", "Watchdog Book Source"),
-            options=("cio_book", "replay"),
-            index=0,
-            horizontal=True,
-            format_func=lambda k: (
-                tr("我的 CIO 持仓簿 (config/cio_book.yaml)", "My CIO Book (config/cio_book.yaml)")
-                if k == "cio_book"
-                else tr("模拟美股回放组合", "Simulated US Replay Book")
-            ),
-            key="cio_watchdog_book_mode",
+        # Pass book_path with held_tickers=None so kill conditions and
+        # watchlist canaries are derived from the operational CIO book.
+        held_list = None
+        selected_book_path = str(resolve_cio_book_path())
+        use_default_book = True
+        st.caption(
+            tr("当前监控持仓：", "Monitoring holdings: ")
+            + " · ".join(f"`{t}`" for t in book_held)
         )
-        if book_mode == "cio_book":
-            # Pass book_path with held_tickers=None so custom kill conditions,
-            # default shocks, and watchlist canaries all load from the book.
-            held_list = None
-            selected_book_path = str(resolve_cio_book_path())
-            use_default_book = True
-            st.caption(
-                tr("当前监控持仓：", "Monitoring holdings: ")
-                + " · ".join(f"`{t}`" for t in book_held)
-            )
 
     try:
         from datetime import date as _date
@@ -1311,134 +1033,7 @@ with tab_book:
                 )
         st.divider()
 
-    st.subheader(tr("模拟持仓与五层价值链分布", "Simulation Book & 5-Layer Value Chain Exposure"))
-    if cockpit is None or cockpit.positions.empty:
-        st.info(tr("没有可展示的回放持仓：回放尚未完成或当前日期区间日线尚未同步。", "No replay positions to show yet: replay pending or recent bars not synced."))
-    else:
-        st.markdown(tr(f"##### 最后交易日持仓 · {cockpit.last_session}", f"##### Positions as of Last Session · {cockpit.last_session}"))
-        shown = cockpit.positions.copy()
-        weight_col = "Portfolio Weight" if "Portfolio Weight" in shown.columns else "组合权重"
-        shown[weight_col] = shown[weight_col].map(lambda v: f"{v:+.1%}")
-        st.dataframe(shown, use_container_width=True, hide_index=True)
-
-        st.markdown(
-            tr(
-                "##### Jensen Huang 5 层价值链风险暴露",
-                "##### Jensen Huang 5-Layer Value Chain Exposure",
-            )
-        )
-        fig_bar = px.bar(
-            cockpit.layer_exposure,
-            x="Layer",
-            y="Exposure",
-            color="Exposure",
-            color_continuous_scale=["#f87171", "#94a3b8", "#38bdf8"],
-        )
-        fig_bar.update_layout(
-            margin=dict(l=10, r=10, t=10, b=10),
-            height=320,
-            paper_bgcolor="rgba(0,0,0,0)",
-            plot_bgcolor="rgba(0,0,0,0)",
-            font=dict(color="#cbd5e1"),
-        )
-        st.plotly_chart(fig_bar, use_container_width=True)
-
-# ── TAB 3: 调仓指令与风控熔断 ────────────────────────────────────────────────
-with tab_rebalance:
-    st.subheader(tr("调仓指令与风控熔断", "Rebalance Orders & Risk Clamps"))
-    if cockpit is None:
-        st.info(tr("没有可展示的调仓记录：回放尚未完成。", "No rebalance records to show: the replay has not completed."))
-    else:
-        st.markdown(
-            tr(
-                "根据 **Decide at T, Execute at T+1** 铁律，以下订单来自回放引擎的实际决策与撮合记录：",
-                "Under the **Decide at T, Execute at T+1** rule, the orders below come from the replay "
-                "engine's actual decisions and fills:",
-            )
-        )
-        col_orders, col_clamps = st.columns([3, 2])
-        with col_orders:
-            st.markdown(tr("##### 报单票据 (Orders)", "##### Order Tickets"))
-            if cockpit.order_note:
-                st.caption(cockpit.order_note)
-            if cockpit.staged_orders.empty:
-                st.info(tr("该交易日没有产生订单。", "No orders were generated on this session."))
-            else:
-                st.dataframe(cockpit.staged_orders, use_container_width=True, hide_index=True)
-        with col_clamps:
-            st.markdown(tr("##### 主风控硬阈值触发日志", "##### Main Risk Hard-Limit Triggers"))
-            if cockpit.clamps.empty:
-                st.info(tr("该周期没有触发风控阈值。", "No risk limits were triggered in this period."))
-            else:
-                st.dataframe(cockpit.clamps, use_container_width=True, hide_index=True)
-        for note in cockpit.notes:
-            st.caption(f"ℹ️ {note}")
-
-# ── TAB 4: 分析师与策略计分卡 ────────────────────────────────────────────────
-with tab_scorecard:
-    st.subheader(tr("分析师与策略计分卡", "Analyst & Strategy Scorecard"))
-    st.caption(
-        tr(
-            "基于回放期间的前瞻预测与实际价格反馈（无前视偏误）统计：",
-            "Computed from forward forecasts and realized price feedback during the replay (no look-ahead bias):",
-        )
-    )
-
-    scorecard = cockpit.scorecard if cockpit is not None else None
-    if scorecard is None:
-        st.info(
-            tr(
-                "计分卡不可用：回放尚未完成，或窗口内没有足够的决策记录。",
-                "Scorecard unavailable: the replay has not completed, or there are not enough "
-                "decision records in the window.",
-            )
-        )
-    else:
-        col_analyst, col_strat = st.columns(2)
-        with col_analyst:
-            st.markdown(tr("##### 分析师能力评估", "##### Analyst Performance"))
-            analysts_score = pd.DataFrame([
-                {
-                    "Analyst": row.name,
-                    "Views": row.n_views,
-                    "Hit Rate": row.hit_rate,
-                    "Slugging": row.slugging,
-                    "IC": row.ic_mean,
-                    "Dates": row.n_dates,
-                }
-                for row in scorecard.analysts
-            ])
-            st.dataframe(
-                analysts_score.style.format({
-                    "Hit Rate": "{:.1%}", "Slugging": "{:.2f}×", "IC": "{:+.3f}",
-                }, na_rep="—"),
-                use_container_width=True,
-                hide_index=True,
-            )
-        _pnl_col = f"P&L ({_sym.strip()})"
-        with col_strat:
-            st.markdown(tr("##### 策略 Pod 盈亏归因", "##### Strategy Pod P&L Attribution"))
-            strategy_score = pd.DataFrame([
-                {
-                    "Strategy": row.name,
-                    "Periods": row.n_periods,
-                    _pnl_col: row.pnl,
-                    "Return": row.return_pct,
-                    "Win Rate": row.win_rate,
-                    "Max DD": row.max_drawdown_pct,
-                }
-                for row in scorecard.strategies
-            ])
-            st.dataframe(
-                strategy_score.style.format({
-                    _pnl_col: "{:,.0f}", "Return": "{:+.2%}",
-                    "Win Rate": "{:.1%}", "Max DD": "{:.2%}",
-                }, na_rep="—"),
-                use_container_width=True,
-                hide_index=True,
-            )
-
-# ── TAB 5: CIO 指挥中心与数据同步 ────────────────────────────────────────────
+# ── IC Controls & Operations ──────────────────────────────────────────────────
 with tab_control:
     st.subheader(tr("投委会操作与数据同步", "IC Controls & Data Sync"))
     st.caption(
@@ -1456,9 +1051,9 @@ with tab_control:
     halted = bool(st.session_state["cio_halted"])
 
     if halted:
-        st.error(tr("🛑 **本会话已冻结**：驾驶舱操作已锁定。解除后需重新运行回放。", "🛑 **Session frozen**: cockpit operations are locked. Re-run the replay after unfreezing."))
+        st.error(tr("🛑 **本会话已冻结**：投委会操作已锁定。", "🛑 **Session frozen**: IC operations are locked."))
     else:
-        st.success(tr("🟢 **ACTIVE NORMAL**：回放只读运行，未发现挂起风控违规。", "🟢 **ACTIVE NORMAL**: replay running read-only; no pending risk violations found."))
+        st.success(tr("🟢 **ACTIVE NORMAL**：投委会操作可用。", "🟢 **ACTIVE NORMAL**: IC operations are available."))
 
     try:
         freshness = data.load_data_freshness()
@@ -1472,7 +1067,7 @@ with tab_control:
     def _blob_info() -> dict[str, object]:
         return gcs_blob_info()
 
-    act_col1, act_col2, act_col3 = st.columns(3)
+    act_col1, act_col2 = st.columns(2)
 
     with act_col1:
         st.markdown(tr("#### 1. 刷新权威数据", "#### 1. Refresh Authoritative Data"))
@@ -1539,50 +1134,7 @@ with tab_control:
             )
 
     with act_col2:
-        st.markdown(tr("#### 2. 模拟实盘状态", "#### 2. Paper Trading Status"))
-        st.caption(
-            tr(
-                "本环境未部署持久化 paper fund；驾驶舱展示的是只读回放。",
-                "No persistent paper fund is deployed in this environment; the cockpit shows a read-only replay.",
-            )
-        )
-        st.info(
-            tr(
-                "Cloud Run 生产容器没有持久磁盘，因此驾驶舱以只读内存回放模式运行，"
-                "不执行或伪造持久化模拟盘推进。",
-                "The Cloud Run production container has no persistent disk, so the cockpit runs "
-                "read-only in-memory replay without executing or faking persistent paper-fund ticks.",
-            )
-        )
-
-    with act_col3:
-        st.markdown(tr("#### 3. 重新回放", "#### 3. Re-run Replay"))
-        _leg_label_zh = "中国 A+H" if active_leg == "China" else "美股"
-        _leg_label_en = "China A+HK" if active_leg == "China" else "US"
-        if _is_pre_inception:
-            st.caption(
-                tr(
-                    "所选快照早于组合建仓日，暂未运行回放。",
-                    "Selected snapshot precedes portfolio inception; replay inactive.",
-                )
-            )
-        else:
-            _cap_suffix_zh = "（滚动 365 天）" if _window_capped_365 else ""
-            _cap_suffix_en = " (rolling 365D)" if _window_capped_365 else ""
-            st.caption(
-                tr(
-                    f"窗口 {start_iso} → {end_iso}{_cap_suffix_zh}，{len(replay_universe)} 只{_leg_label_zh} AI 标的。",
-                    f"Window {start_iso} → {end_iso}{_cap_suffix_en}, {len(replay_universe)} {_leg_label_en} AI names.",
-                )
-            )
-        if st.button(
-            tr("🚀 重新运行回放", "🚀 Re-run Replay"),
-            use_container_width=True,
-            disabled=halted or not _is_operator,
-        ):
-            st.cache_data.clear()
-            st.rerun()
-
+        st.markdown(tr("#### 2. 前瞻预测", "#### 2. Forecasts"))
         # In GCS mode the DuckDB is a temp download. Forecast rows generated
         # there are now uploaded back (guarded by the object generation), so
         # the button can persist instead of pretending the write is lost.
@@ -1615,7 +1167,7 @@ with tab_control:
         tr(
             "本环境没有持久化账本，此开关只冻结当前浏览器会话中的驾驶舱操作；"
             "它不会改写 GCS 中的数据，也不会阻止其他会话。",
-            "This environment has no persistent ledger; this switch only freezes cockpit "
+            "This environment has no persistent ledger; this switch only freezes IC controls "
             "operations in the current browser session. It does not modify data in GCS and "
             "does not block other sessions.",
         )

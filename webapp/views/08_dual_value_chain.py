@@ -369,7 +369,7 @@ st.caption(
     tr(
         "基于 config/value_chain.yaml 中的有向无环图（无 OWL / 无外部图库），确定性模拟美/中/欧五层供应链的滞后冲击传导。",
         "Deterministic multi-hop shock propagation across US/China/EU 5-layer nodes loaded from "
-        "config/value_chain.yaml (in-memory NetworkX DAG, zero LLM guesswork).",
+        "config/value_chain.yaml (deterministic value-chain graph, zero LLM guesswork).",
     )
 )
 

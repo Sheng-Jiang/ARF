@@ -1,4 +1,4 @@
-"""Ask Gemini — qualitative news layer on top of ARF scores.
+"""Gemini news and narrative layer on top of ARF scores.
 
 One grounded Gemini 2.5 Pro call per stock, fanned out in parallel. The model
 is given the snapshot row as ground truth and asked to summarise recent news,
