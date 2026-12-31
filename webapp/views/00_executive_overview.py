@@ -1,13 +1,22 @@
 """ARF 仪表盘 — 首页：所选快照日期的核心指标概览。"""
 import logging
+from datetime import date
 
 import duckdb
 import pandas as pd
 import streamlit as st
 
 from arf.agent.cio_loop import evaluate_thesis_watchdog
-from arf.alerts import compute_weekly_delta
-from arf.cio_book import book_custom_kills, book_held_tickers, book_watch_tickers, load_cio_book
+from arf.agent.schemas import WatchdogAlert
+from arf.alerts import WeeklyDelta, compute_weekly_delta
+from arf.cio_book import (
+    CIOBook,
+    book_custom_kills,
+    book_held_tickers,
+    book_watch_tickers,
+    load_cio_book,
+)
+from arf.db import query_latest_forecasts, query_supply_chain_links
 from arf.health import calibration_check, coverage_report
 from webapp import data
 from webapp.auth import can_view_protected
@@ -28,6 +37,59 @@ inject_mobile_css()
 
 log = logging.getLogger(__name__)
 is_en = get_current_lang() == "en"
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_morning_brief_watchdog(
+    book_json: str,
+    as_of: date,
+    snapshot_df: pd.DataFrame,
+    db_version: str,
+) -> list[WatchdogAlert]:
+    """Load stored watchdog inputs and cache results by book, date, and DB version."""
+    book = CIOBook.model_validate_json(book_json)
+    cursor = data.get_cursor()
+    try:
+        forecasts = query_latest_forecasts(cursor, horizon_days=90, as_of_date=as_of)
+        links = query_supply_chain_links(cursor)
+        snapshot_tickers = (
+            set(snapshot_df["ticker"].dropna().astype(str).str.strip().str.upper())
+            if "ticker" in snapshot_df.columns
+            else set()
+        )
+        watch_tickers = [
+            ticker
+            for ticker in book_watch_tickers(book)
+            if ticker in snapshot_tickers
+        ]
+        return evaluate_thesis_watchdog(
+            cursor,
+            as_of,
+            held_tickers=book_held_tickers(book),
+            snap_df=snapshot_df,
+            fc_df=forecasts,
+            links_df=links,
+            custom_kills=book_custom_kills(book),
+            watch_tickers=watch_tickers,
+        )
+    finally:
+        cursor.close()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_morning_brief_weekly_delta(as_of: date, db_version: str) -> WeeklyDelta:
+    """Cache weekly deltas by selected date and active database version."""
+    cursor = data.get_cursor()
+    try:
+        return compute_weekly_delta(cursor, as_of=as_of)
+    finally:
+        cursor.close()
+
+
+def _format_arf(value: float | None) -> str:
+    if value is None or pd.isna(value):
+        return "—"
+    return f"{float(value):.1f}"
 
 st.title("Morning Brief" if is_en else "晨会简报")
 st.caption(
@@ -117,33 +179,33 @@ if can_view_protected():
             log.exception("Could not load operational books for Morning Brief")
             st.error(tr(f"无法读取运营账本：{exc}", f"Unable to load operational books: {exc}"))
 
-        book_cols = st.columns(2)
-        for col, portfolio_id, fallback_label in zip(
-            book_cols,
-            ("cn_hk_100k", "us_10k"),
-            (tr("中国 A+H 账本", "China A+HK Book"), tr("美股账本", "US Book")),
-            strict=True,
-        ):
-            mtm = mtm_by_id.get(portfolio_id)
-            if mtm is None:
-                col.metric(fallback_label, "—")
-                continue
-            summary = mtm["summary"]
-            label = summary["name_en"] if is_en else summary["name"]
-            change = (
-                tr("建仓前 · 按成本计", "Pre-inception · at cost")
-                if summary["pre_inception"]
-                else f"{summary['total_return_pct']:+.2%}"
-            )
-            col.metric(
-                label,
-                f"{summary['currency_symbol']}{summary['nav']:,.2f}",
-                change,
-                help=tr(
-                    f"现金 {summary['cash_pct']:.1%} · 截至 {as_of}",
-                    f"Cash {summary['cash_pct']:.1%} · As of {as_of}",
-                ),
-            )
+        portfolios = book.portfolios if book is not None else []
+        if not portfolios:
+            st.info(tr("尚未配置运营账本。", "No operational portfolios are configured."))
+        else:
+            book_cols = st.columns(len(portfolios))
+            for col, portfolio in zip(book_cols, portfolios, strict=True):
+                mtm = mtm_by_id.get(portfolio.id)
+                label = (portfolio.name_en or portfolio.name) if is_en else portfolio.name
+                if mtm is None:
+                    col.metric(label, "—")
+                    col.caption(tr("当前无法计算净值。", "NAV is currently unavailable."))
+                    continue
+                summary = mtm["summary"]
+                change = (
+                    tr("建仓前 · 按成本计", "Pre-inception · at cost")
+                    if summary["pre_inception"]
+                    else f"{summary['total_return_pct']:+.2%}"
+                )
+                col.metric(
+                    label,
+                    f"{summary['currency_symbol']}{summary['nav']:,.2f}",
+                    change,
+                    help=tr(
+                        f"现金 {summary['cash_pct']:.1%} · 截至 {as_of}",
+                        f"Cash {summary['cash_pct']:.1%} · As of {as_of}",
+                    ),
+                )
 
         queue_watch, queue_delta = st.columns(2)
         with queue_watch:
@@ -152,15 +214,11 @@ if can_view_protected():
                 st.info(tr("账本不可用，无法检查持仓哨兵。", "The CIO book is unavailable; watchdog checks were skipped."))
             else:
                 try:
-                    alerts = evaluate_thesis_watchdog(
-                        data.get_conn(),
+                    alerts = _cached_morning_brief_watchdog(
+                        book.model_dump_json(),
                         as_of,
-                        held_tickers=book_held_tickers(book),
-                        snap_df=df,
-                        fc_df=pd.DataFrame(),
-                        links_df=pd.DataFrame(),
-                        custom_kills=book_custom_kills(book),
-                        watch_tickers=book_watch_tickers(book),
+                        df,
+                        data.get_db_version(),
                     )
                     if not alerts:
                         st.success(tr("当前没有触发的哨兵告警。", "No watchdog alerts are active."))
@@ -186,7 +244,7 @@ if can_view_protected():
         with queue_delta:
             st.markdown(f"#### {tr('周度变化', 'Weekly Delta')}")
             try:
-                delta = compute_weekly_delta(data.get_conn(), as_of=as_of)
+                delta = _cached_morning_brief_weekly_delta(as_of, data.get_db_version())
                 st.caption(
                     tr(
                         f"{delta.previous_as_of_date} → {delta.as_of_date}",
@@ -197,7 +255,7 @@ if can_view_protected():
                     {
                         tr("类别", "Category"): tr("新增偿付压力", "S-Flag entered"),
                         tr("代码", "Ticker"): item.ticker,
-                        tr("变化", "Change"): f"ARF {item.arf_prev} → {item.arf_curr}",
+                        tr("变化", "Change"): f"ARF {_format_arf(item.arf_prev)} → {_format_arf(item.arf_curr)}",
                     }
                     for item in delta.solvency_entered
                 ]
@@ -205,7 +263,7 @@ if can_view_protected():
                     {
                         tr("类别", "Category"): tr("新增泡沫预警", "Froth flag entered"),
                         tr("代码", "Ticker"): item.ticker,
-                        tr("变化", "Change"): f"ARF {item.arf_prev} → {item.arf_curr}",
+                        tr("变化", "Change"): f"ARF {_format_arf(item.arf_prev)} → {_format_arf(item.arf_curr)}",
                     }
                     for item in delta.froth_entered
                 )
@@ -214,15 +272,20 @@ if can_view_protected():
                         tr("类别", "Category"): tr("ARF 变化", "ARF mover"),
                         tr("代码", "Ticker"): item.ticker,
                         tr("变化", "Change"): (
-                            f"{item.arf_prev} → {item.arf_curr} ({item.arf_delta:+.1f})"
-                            if item.arf_delta is not None
-                            else "—"
+                            f"{_format_arf(item.arf_prev)} → {_format_arf(item.arf_curr)}"
+                            + (
+                                f" ({item.arf_delta:+.1f})"
+                                if item.arf_delta is not None and pd.notna(item.arf_delta)
+                                else ""
+                            )
                         ),
                     }
                     for item in delta.movers
                 )
                 if rows:
                     st.dataframe(pd.DataFrame(rows[:10]), use_container_width=True, hide_index=True)
+                    if len(rows) > 10:
+                        st.caption(tr(f"另有 {len(rows) - 10} 项未显示。", f"{len(rows) - 10} more changes not shown."))
                 else:
                     st.info(tr("没有超过阈值的周度变化。", "No weekly changes exceeded the alert thresholds."))
             except (ValueError, duckdb.Error) as exc:

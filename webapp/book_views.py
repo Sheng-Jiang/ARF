@@ -9,7 +9,13 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from arf.cio_book import CIOBook, evaluate_portfolio_mtm, get_portfolio, load_cio_book
+from arf.cio_book import (
+    CIOBook,
+    book_held_tickers,
+    evaluate_portfolio_mtm,
+    get_portfolio,
+    load_cio_book,
+)
 from webapp import data
 from webapp.ui import badge_computed, tr
 
@@ -35,23 +41,23 @@ def render_pre_inception_notice(inception_date: date) -> None:
     )
 
 
-def evaluate_operational_book_mtms(
-    book: CIOBook | None,
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_operational_book_mtms(
+    book_json: str,
     snapshot_df: pd.DataFrame,
     as_of: date,
+    db_version: str,
 ) -> dict[str, dict[str, Any]]:
-    """Compute live MTM ledgers from stored prices without running a replay."""
-    if book is None:
-        return {}
-
-    tickers = tuple(
-        sorted({
-            holding.ticker.strip().upper()
-            for portfolio in book.portfolios
-            for holding in portfolio.holdings
-            if holding.ticker.strip()
-        })
+    """Compute MTM and key the cache by book contents, date, and DB generation."""
+    book = CIOBook.model_validate_json(book_json)
+    tickers_set = set(book_held_tickers(book))
+    tickers_set.update(
+        trade.ticker.strip().upper()
+        for portfolio in book.portfolios
+        for trade in portfolio.trade_log
+        if trade.ticker.strip()
     )
+    tickers = tuple(sorted(tickers_set))
     price_frames = data.load_price_history(tickers, as_of, as_of)
     latest_prices: dict[str, tuple[date, float]] = {}
     for ticker, frame in price_frames.items():
@@ -70,6 +76,22 @@ def evaluate_operational_book_mtms(
         )
         for portfolio in book.portfolios
     }
+
+
+def evaluate_operational_book_mtms(
+    book: CIOBook | None,
+    snapshot_df: pd.DataFrame,
+    as_of: date,
+) -> dict[str, dict[str, Any]]:
+    """Compute cached live MTM ledgers from stored prices without running a replay."""
+    if book is None:
+        return {}
+    return _cached_operational_book_mtms(
+        book.model_dump_json(),
+        snapshot_df,
+        as_of,
+        data.get_db_version(),
+    )
 
 
 def render_operational_book(portfolio_id: str, as_of: date) -> None:

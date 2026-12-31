@@ -88,6 +88,18 @@ def get_db_path() -> Path:
     return _ACTIVE_DB_PATH
 
 
+def get_db_version() -> str:
+    """Return a cache key that changes when the active database changes."""
+    _open_conn()
+    if DATA_SOURCE == "gcs" and _DOWNLOADED_GENERATION is not None:
+        return f"gcs:{_DOWNLOADED_GENERATION}"
+    path = _ACTIVE_DB_PATH
+    if path is None:
+        raise RuntimeError("ARF database path is unavailable")
+    stat = path.stat()
+    return f"{DATA_SOURCE}:{stat.st_mtime_ns}:{stat.st_size}"
+
+
 def persist_db_to_gcs() -> bool:
     """Upload the temp DuckDB back to GCS after an on-demand write.
 
@@ -304,15 +316,19 @@ def load_price_history(
     if not tickers:
         return {}
     placeholders = ",".join("?" for _ in tickers)
-    frame = _open_conn().execute(
-        f"""
-        SELECT ticker, date, open, high, low, close, volume
-        FROM daily_prices
-        WHERE ticker IN ({placeholders}) AND date >= ? AND date <= ?
-        ORDER BY ticker, date
-        """,
-        [*tickers, start, end],
-    ).fetchdf()
+    cursor = get_cursor()
+    try:
+        frame = cursor.execute(
+            f"""
+            SELECT ticker, date, open, high, low, close, volume
+            FROM daily_prices
+            WHERE ticker IN ({placeholders}) AND date >= ? AND date <= ?
+            ORDER BY ticker, date
+            """,
+            [*tickers, start, end],
+        ).fetchdf()
+    finally:
+        cursor.close()
     return {ticker: group.reset_index(drop=True) for ticker, group in frame.groupby("ticker")}
 
 
