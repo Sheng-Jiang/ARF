@@ -71,7 +71,7 @@ def render_operational_book(portfolio_id: str, as_of: date) -> None:
     cols[1].metric(tr("现金储备", "Cash Reserve"), f"{summary['cash_pct']:.1%}")
     cols[2].metric(
         tr("投资比例", "Invested Ratio"),
-        f"{float(summary.get('invested_ratio', 0.0)):.1%}",
+        f"{float(summary['invested_pct']):.1%}",
     )
     cols[3].metric(tr("已实现 P&L", "Realized P&L"), _fmt_signed_money(summary["realized_pnl"], symbol))
     cols[4].metric(tr("浮动 P&L", "Open Unrealized P&L"), _fmt_signed_money(summary["unrealized_pnl"], symbol))

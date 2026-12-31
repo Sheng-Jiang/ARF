@@ -58,10 +58,13 @@ def test_no_legacy_pages_directory_and_views_exist():
             assert Path("webapp", spec["path"]).is_file(), f"Missing view: {spec['path']}"
 
 
-def test_app_navigation_preserves_switcher_across_views():
+def test_app_navigation_preserves_switcher_across_views(monkeypatch):
     from pathlib import Path
 
     from streamlit.util import calc_hash
+
+    monkeypatch.setenv("DATA_SOURCE", "local")
+    monkeypatch.setenv("ARF_AUTH_MODE", "local_operator")
 
     # st.navigation identifies each page by calc_hash(url_path), so AppTest's
     # public switch_page() (which hashes the script path) cannot address pages

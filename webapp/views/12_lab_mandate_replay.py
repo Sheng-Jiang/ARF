@@ -4,11 +4,18 @@ from datetime import date
 
 import streamlit as st
 
-from arf.cio import build_cockpit, default_mandate_path, replay_window, run_replay
+from arf.cio import (
+    build_cockpit,
+    default_mandate_path,
+    fetch_benchmark,
+    replay_window,
+    run_replay,
+)
+from arf.fund import load_spec
 from webapp import data
 from webapp.auth import require_role
 from webapp.mobile import inject_mobile_css
-from webapp.ui import badge_computed, render_context_bar, render_sidebar, tr
+from webapp.ui import badge_computed, get_current_lang, render_context_bar, render_sidebar, tr
 
 st.set_page_config(
     page_title=tr("ARF — 多空委托回放", "ARF — Mandate Replay"),
@@ -35,22 +42,38 @@ badge_computed("Replay")
 if st.button(tr("运行 120 日回放", "Run 120-Day Replay"), type="primary"):
     start, end = replay_window(as_of, days=120)
     snapshot = data.load_snapshot(as_of)
-    universe = tuple(sorted(snapshot["ticker"].dropna().astype(str).unique()))
-    prices = data.load_price_history(
-        universe,
-        date.fromisoformat(start),
-        date.fromisoformat(end),
-    )
+    leg_rows = snapshot[snapshot["leg"] == "US"] if "leg" in snapshot.columns else snapshot
+    if "cohort" in leg_rows.columns:
+        leg_rows = leg_rows[leg_rows["cohort"].fillna("core").isin(["core", "newcomer"])]
+    universe = tuple(sorted(leg_rows["ticker"].dropna().astype(str).unique()))
     try:
+        mandate_path = default_mandate_path()
+        spec = load_spec(mandate_path)
+        prices = data.load_price_history(
+            universe,
+            date.fromisoformat(start),
+            date.fromisoformat(end),
+        )
+        prices[spec.benchmark] = fetch_benchmark(
+            spec.benchmark,
+            date.fromisoformat(start),
+            date.fromisoformat(end),
+        )
         replay = run_replay(
-            snapshots_df=snapshot,
+            snapshots_df=data.load_snapshot_history(),
             prices=prices,
-            mandate_path=str(default_mandate_path()),
+            mandate_path=str(mandate_path),
             universe=list(universe),
             start=start,
             end=end,
         )
-        cockpit = build_cockpit(replay)
+        cockpit = build_cockpit(
+            replay,
+            snapshot_df=leg_rows,
+            spec_path=mandate_path,
+            lang=get_current_lang(),
+            currency="USD",
+        )
         st.caption(tr(f"回放至 {cockpit.last_session}", f"Replay through {cockpit.last_session}"))
         if not cockpit.positions.empty:
             shown = cockpit.positions.copy()

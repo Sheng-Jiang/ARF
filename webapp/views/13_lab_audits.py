@@ -51,16 +51,18 @@ with pit_tab:
     if horizons:
         try:
             cursor = data.get_cursor()
-            audit = run_replay_audit(
-                cursor,
-                as_of,
-                ReplayConfig(
-                    horizons_days=tuple(sorted(horizons)),
-                    core_only=core_only,
-                    strict_point_in_time=strict,
-                ),
-            )
-            cursor.close()
+            try:
+                audit = run_replay_audit(
+                    cursor,
+                    as_of,
+                    ReplayConfig(
+                        horizons_days=tuple(sorted(horizons)),
+                        core_only=core_only,
+                        strict_point_in_time=strict,
+                    ),
+                )
+            finally:
+                cursor.close()
             payload = audit.model_dump(mode="json")
             m1, m2, m3 = st.columns(3)
             m1.metric(tr("可见快照", "Visible snapshots"), payload["snapshot_count"])
@@ -79,7 +81,7 @@ with pit_tab:
                 mime="application/json",
             )
         except (ValueError, duckdb.Error) as exc:
-            st.info(str(exc))
+            st.error(str(exc))
     else:
         st.info(tr("请至少选择一个前瞻窗口。", "Select at least one forward horizon."))
 
