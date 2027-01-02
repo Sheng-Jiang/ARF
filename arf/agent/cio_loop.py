@@ -11,6 +11,7 @@ This module implements the autonomous buy-side Chief Investment Officer workflow
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import math
 import os
@@ -19,9 +20,11 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import numpy as np
 import pandas as pd
 
+from arf import storage
 from arf.agent.schemas import (
     CIODecisionPacket,
     DecisionAction,
@@ -36,11 +39,15 @@ from arf.db import (
     query_supply_chain_links,
 )
 from arf.forecast import (
+    CANONICAL_SUPPLY_CHAIN_LINKS as DEFAULT_SUPPLY_CHAIN_LINKS,
+)
+from arf.forecast import (
     _num,
     calibrate_eps_surprise_probability,
     compute_fair_value_distribution,
     compute_revision_velocity,
     compute_supply_chain_growth,
+    generate_forecast_for_ticker,
     generate_forecasts_for_universe,
     seed_default_supply_chain_links,
 )
@@ -49,6 +56,13 @@ from arf.scoring import _local_market_cap, wacc_for_leg
 log = logging.getLogger(__name__)
 
 _ACTIVE_THESIS_STAGES = ("thesis_formulated", "committee_pending", "active_watch")
+_REQUIRED_CIO_RELATIONS = frozenset({
+    "snapshots",
+    "supply_chain_links",
+    "forecasts",
+    "technical_metrics",
+    "research_reports",
+})
 
 
 def _is_true(val: object) -> bool:
@@ -96,13 +110,112 @@ def _load_latest_snapshots(conn: Any, as_of: date) -> pd.DataFrame:
     return snap_df
 
 
+def _load_or_seed_supply_chain_links(conn: Any) -> pd.DataFrame:
+    """Load supply chain edges from DB, falling back to in-memory defaults when read-only."""
+    try:
+        existing = query_supply_chain_links(conn)
+    except Exception:
+        return pd.DataFrame(DEFAULT_SUPPLY_CHAIN_LINKS)
+    if not existing.empty:
+        return existing
+
+    try:
+        seed_default_supply_chain_links(conn)
+        seeded = query_supply_chain_links(conn)
+        if not seeded.empty:
+            return seeded
+    except Exception:
+        log.debug("Read-only connection: falling back to in-memory DEFAULT_SUPPLY_CHAIN_LINKS")
+    return pd.DataFrame(DEFAULT_SUPPLY_CHAIN_LINKS)
+
+
+def _generate_forecasts_readonly_fallback(
+    conn: Any,
+    as_of: date,
+    horizon_days: int = 90,
+) -> pd.DataFrame:
+    """Compute universe forecasts purely in memory without touching read-only tables."""
+    try:
+        tickers_df = conn.execute(
+            "SELECT DISTINCT ticker FROM snapshots WHERE as_of_date = "
+            "(SELECT MAX(as_of_date) FROM snapshots WHERE as_of_date <= ?)",
+            [as_of],
+        ).fetchdf()
+    except Exception:
+        return pd.DataFrame()
+
+    if tickers_df.empty:
+        return pd.DataFrame()
+
+    links_df = _load_or_seed_supply_chain_links(conn)
+    snap_df = _load_latest_snapshots(conn, as_of)
+    snap_lookup = {
+        str(r["ticker"]).strip().upper(): r.to_dict()
+        for _, r in snap_df.iterrows()
+    }
+    cust_growth_map: dict[str, float] = {}
+    for tk, s_row in snap_lookup.items():
+        cg = _num(s_row.get("eps_2yr_cagr"))
+        if cg is None:
+            cg = _num(s_row.get("revenue_yoy_growth"))
+        cust_growth_map[tk] = cg if cg is not None else 0.20
+
+    rows: list[dict[str, Any]] = []
+    for ticker in tickers_df["ticker"]:
+        try:
+            fc = generate_forecast_for_ticker(ticker, as_of, conn, horizon_days=horizon_days)
+            if fc is None:
+                continue
+            item = fc.to_dict()
+            clean_t = str(ticker).strip().upper()
+            sub_links = (
+                links_df[links_df["supplier_ticker"].astype(str).str.upper() == clean_t]
+                if not links_df.empty
+                else pd.DataFrame()
+            )
+            # When DB supply_chain_links was empty on read-only conn, enrich from DEFAULT_SUPPLY_CHAIN_LINKS
+            if not sub_links.empty and clean_t in snap_lookup:
+                s_row = snap_lookup[clean_t]
+                org = _num_or(s_row.get("revenue_yoy_growth"), 0.15)
+                cons = _num_or(s_row.get("eps_2yr_cagr"), 0.15)
+                pred_g = compute_supply_chain_growth(
+                    clean_t, sub_links, cust_growth_map, organic_growth=org, bottleneck_clamp=0.80
+                )
+                exp_beat = pred_g - cons
+                v14 = _num(item.get("revision_velocity_14d"))
+                prob = calibrate_eps_surprise_probability(exp_beat, v14)
+                leg = str(s_row.get("leg") or "US")
+                p10, p50, p90, exp_ret = compute_fair_value_distribution(
+                    price=_num_or(s_row.get("price"), 0.0),
+                    fcf0=_num(s_row.get("free_cash_flow")),
+                    market_cap=_num_or(_local_market_cap(s_row), 0.0),
+                    predicted_growth=pred_g,
+                    wacc=wacc_for_leg(leg),
+                    leg=leg,
+                )
+                item["predicted_rev_growth"] = round(pred_g, 4)
+                item["expected_beat_pct"] = round(exp_beat, 4)
+                item["eps_surprise_prob"] = round(prob, 4)
+                item["fair_value_p10"] = p10
+                item["fair_value_p50"] = p50
+                item["fair_value_p90"] = p90
+                item["expected_return_p50"] = exp_ret
+            rows.append(item)
+        except Exception as exc:
+            log.warning("Read-only forecast fallback failed for %s: %s", ticker, exc)
+    return pd.DataFrame(rows)
+
+
 def _ensure_and_load_forecasts(
     conn: Any,
     as_of: date,
     horizon_days: int = 90,
 ) -> pd.DataFrame:
     """Load deduplicated latest forecasts for horizon_days, generating on-demand if missing."""
-    fc_df = query_latest_forecasts(conn, horizon_days=horizon_days, as_of_date=as_of)
+    try:
+        fc_df = query_latest_forecasts(conn, horizon_days=horizon_days, as_of_date=as_of)
+    except Exception:
+        fc_df = pd.DataFrame()
     if not fc_df.empty:
         return fc_df
 
@@ -111,11 +224,17 @@ def _ensure_and_load_forecasts(
             as_of, conn, horizon_days=horizon_days, persist=True
         )
     except Exception:
-        generated = generate_forecasts_for_universe(
-            as_of, conn, horizon_days=horizon_days, persist=False
-        )
+        try:
+            generated = generate_forecasts_for_universe(
+                as_of, conn, horizon_days=horizon_days, persist=False
+            )
+        except Exception:
+            return _generate_forecasts_readonly_fallback(conn, as_of, horizon_days=horizon_days)
 
-    reloaded = query_latest_forecasts(conn, horizon_days=horizon_days, as_of_date=as_of)
+    try:
+        reloaded = query_latest_forecasts(conn, horizon_days=horizon_days, as_of_date=as_of)
+    except Exception:
+        reloaded = pd.DataFrame()
     return reloaded if not reloaded.empty else generated
 
 
@@ -362,8 +481,7 @@ def simulate_supply_chain_shock(
         "expected_return_p50",
     ]
     if links_df is None:
-        seed_default_supply_chain_links(conn)
-        links_df = query_supply_chain_links(conn)
+        links_df = _load_or_seed_supply_chain_links(conn)
 
     if snap_df is None:
         snap_df = _load_latest_snapshots(conn, as_of)
@@ -557,8 +675,7 @@ def evaluate_thesis_watchdog(
                 resolved_watch.update(book_watch_tickers(book))
 
     if links_df is None:
-        seed_default_supply_chain_links(conn)
-        links_df = query_supply_chain_links(conn)
+        links_df = _load_or_seed_supply_chain_links(conn)
 
     if snap_df is None:
         snap_df = _load_latest_snapshots(conn, as_of)
@@ -808,8 +925,7 @@ def build_cio_decision_packet(
     packet_id = f"CIO-PKT-{as_of.isoformat()}-{uuid.uuid4().hex[:6].upper()}"
 
     # Load supply chain links, snapshots, forecasts, and technicals once
-    seed_default_supply_chain_links(conn)
-    links_df = query_supply_chain_links(conn)
+    links_df = _load_or_seed_supply_chain_links(conn)
     snap_df = _load_latest_snapshots(conn, as_of)
 
     explicit_held = held_tickers is not None
@@ -1236,7 +1352,52 @@ def build_cio_decision_packet(
 
 # ── CLI Entrypoint ───────────────────────────────────────────────────────────
 
-def main() -> None:
+
+def _db_has_required_cio_schema(conn: duckdb.DuckDBPyConnection) -> bool:
+    """Return True when *conn* already exposes all tables/columns needed for read-only runs."""
+    try:
+        rows = conn.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+        ).fetchall()
+        present = {str(r[0]) for r in rows}
+        if not _REQUIRED_CIO_RELATIONS.issubset(present):
+            return False
+        snap_cols = {str(r[0]) for r in conn.execute("DESCRIBE snapshots").fetchall()}
+        return {"solvency_stress_flag", "froth_flag", "implied_growth"}.issubset(snap_cols)
+    except Exception:
+        return False
+
+
+def _open_cio_db(db_path: Path, *, allow_init: bool = False) -> duckdb.DuckDBPyConnection:
+    """Open DuckDB read-only when initialized; migrate/init only if missing or requested."""
+    if db_path.exists() and not allow_init:
+        conn = duckdb.connect(str(db_path), read_only=True)
+        if _db_has_required_cio_schema(conn):
+            return conn
+        conn.close()
+
+    init_conn = init_db(db_path)
+    init_conn.close()
+    return duckdb.connect(str(db_path), read_only=True)
+
+
+def _sync_db_from_gcs(db_path: Path) -> None:
+    """Download/merge fresh arf.db from GCS when --sync-gcs is requested."""
+    from arf.cloud_sync import sync_from_gcs
+
+    bucket = os.getenv("GCS_BUCKET", "").strip() or "arf-data-ai-rf"
+    object_name = os.getenv("GCS_DB_OBJECT", "").strip() or "arf.db"
+    if storage._get_hmac_credentials():
+        storage._hmac_download_file(bucket, object_name, db_path)
+        return
+    if db_path.exists():
+        init_db(db_path).close()
+    result = sync_from_gcs(db_path, bucket=bucket, object_name=object_name)
+    if result.status == "error":
+        raise RuntimeError(f"GCS sync failed: {result.message}")
+
+
+def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for running the Autonomous CIO workflow and generating decision packets."""
     parser = argparse.ArgumentParser(description="ARF Autonomous CIO Decision Packet Generator")
     parser.add_argument(
@@ -1250,6 +1411,22 @@ def main() -> None:
         type=str,
         default="data/arf.db",
         help="Path to DuckDB database file.",
+    )
+    parser.add_argument(
+        "--sync-gcs",
+        action="store_true",
+        help="Sync fresh arf.db from GCS ($GCS_BUCKET or arf-data-ai-rf) before evaluating.",
+    )
+    parser.add_argument(
+        "--allow-init",
+        action="store_true",
+        help="Force schema initialization/migration before opening read-only.",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["md", "json"],
+        default="md",
+        help="Output format: 'md' for Markdown briefing, 'json' for AX JSON without markdown_brief.",
     )
     parser.add_argument(
         "--shock",
@@ -1284,41 +1461,52 @@ def main() -> None:
         help="Language of the Markdown brief (default: $ARF_LANG, then 'en').",
     )
 
-    args = parser.parse_args()
-    conn = init_db(Path(args.db))
+    args = parser.parse_args(argv)
+    db_path = Path(args.db)
+    if args.sync_gcs:
+        _sync_db_from_gcs(db_path)
 
-    # Resolve as_of date
-    if args.as_of:
-        as_of = date.fromisoformat(args.as_of)
+    conn = _open_cio_db(db_path, allow_init=args.allow_init)
+    try:
+        # Resolve as_of date
+        if args.as_of:
+            as_of = date.fromisoformat(args.as_of)
+        else:
+            latest = conn.execute("SELECT MAX(as_of_date) FROM snapshots").fetchone()[0]
+            as_of = latest if latest is not None else date.today()
+
+        # Parse shocks (support both TICKER:DELTA and TICKER=DELTA)
+        shocks: dict[str, float] = {}
+        for s in args.shock:
+            sep = ":" if ":" in s else ("=" if "=" in s else None)
+            if sep:
+                k, v = s.split(sep, 1)
+                try:
+                    shocks[k.strip().upper()] = float(v)
+                except ValueError:
+                    log.warning("Invalid shock specification: %s", s)
+
+        held = [t.strip().upper() for t in args.held] if args.held else None
+
+        packet = build_cio_decision_packet(
+            conn=conn,
+            as_of=as_of,
+            held_tickers=held,
+            customer_shocks=shocks if shocks else None,
+            max_proposals=args.max_proposals,
+            lang=args.lang,
+            book_path=args.book,
+        )
+    finally:
+        conn.close()
+
+    if args.format == "json":
+        payload = packet.model_dump(exclude={"markdown_brief"}, mode="json")
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        latest = conn.execute("SELECT MAX(as_of_date) FROM snapshots").fetchone()[0]
-        as_of = latest if latest is not None else date.today()
-
-    # Parse shocks (support both TICKER:DELTA and TICKER=DELTA)
-    shocks: dict[str, float] = {}
-    for s in args.shock:
-        sep = ":" if ":" in s else ("=" if "=" in s else None)
-        if sep:
-            k, v = s.split(sep, 1)
-            try:
-                shocks[k.strip().upper()] = float(v)
-            except ValueError:
-                log.warning("Invalid shock specification: %s", s)
-
-    held = [t.strip().upper() for t in args.held] if args.held else None
-
-    packet = build_cio_decision_packet(
-        conn=conn,
-        as_of=as_of,
-        held_tickers=held,
-        customer_shocks=shocks if shocks else None,
-        max_proposals=args.max_proposals,
-        lang=args.lang,
-        book_path=args.book,
-    )
-
-    print(packet.markdown_brief)
+        print(packet.markdown_brief)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
