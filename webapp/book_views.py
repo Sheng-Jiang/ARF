@@ -13,6 +13,7 @@ from arf.cio_book import (
     CIOBook,
     book_held_tickers,
     evaluate_portfolio_mtm,
+    evaluate_portfolio_policy,
     get_portfolio,
     load_cio_book,
 )
@@ -185,20 +186,26 @@ def render_operational_book(portfolio_id: str, as_of: date) -> None:
     if positions.empty:
         st.caption(tr("没有持仓可计算。", "No positions available for allocation checks."))
     else:
-        weights = positions["weight_pct"].astype(float)
-        l1_l3 = weights[positions["layer"].astype(str).isin(["L1", "L2", "L3"])].sum()
-        l4_l5 = weights[positions["layer"].astype(str).isin(["L4", "L5"])].sum()
-        largest = float(weights.max()) if not weights.empty else 0.0
-        c1, c2, c3 = st.columns(3)
+        policy = evaluate_portfolio_policy(positions)
+        l1_l3 = float(policy["l1_l3_weight"])
+        l4_l5 = float(policy["l4_l5_weight"])
+        largest = float(policy["max_single_weight"])
+        max_cluster = float(policy["max_cluster_weight"])
+        max_cluster_name = str(policy["max_cluster_name"] or "—")
+        c1, c2, c3, c4 = st.columns(4)
         c1.metric(tr("L1-L3 权重", "L1-L3 Weight"), f"{l1_l3:.1%}")
         c2.metric(tr("L4-L5 权重", "L4-L5 Weight"), f"{l4_l5:.1%}")
         c3.metric(tr("最大单因子暴露", "Largest Single Exposure"), f"{largest:.1%}")
-        if not 0.60 <= l1_l3 <= 0.75:
-            st.warning(tr("L1-L3 建议区间为 60-75%。", "L1-L3 is outside the policy range of 60-75%."))
-        if l4_l5 > 0.30:
-            st.warning(tr("L4-L5 权重超过 30%。", "L4-L5 weight exceeds 30%."))
-        if largest > 0.30:
-            st.warning(tr("最大子因子暴露超过 30%。", "Largest sub-factor exposure exceeds 30%."))
+        c4.metric(
+            tr("最大子因子簇", "Largest Sub-Factor Cluster"),
+            f"{max_cluster:.1%}",
+            delta=max_cluster_name,
+            delta_color="off",
+        )
+        for veto in policy["vetoes"]:
+            st.error(tr(veto["message_zh"], veto["message_en"]))
+        for warn in policy["warnings"]:
+            st.warning(tr(warn["message_zh"], warn["message_en"]))
 
     trades = mtm.get("trade_log", [])
     if trades:
