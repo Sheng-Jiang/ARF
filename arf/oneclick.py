@@ -6,18 +6,84 @@ report.
 """
 from __future__ import annotations
 
+import html as _html
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
+from markupsafe import Markup
 from plotly.subplots import make_subplots
 
 log = logging.getLogger(__name__)
+
+_SAFE_HREF_RE = re.compile(r"^(?:https?://|mailto:|#)", re.IGNORECASE)
+_SAFE_SRC_RE = re.compile(r"^https?://", re.IGNORECASE)
+_HTML_URL_ATTR_RE = re.compile(
+    r"""\b(href|src)\s*=\s*(["'])(.*?)\2""",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _sanitize_citation_uri(uri: str) -> str:
+    """Allow only http(s) citation URIs; reject javascript:/data:/file: schemes."""
+    cleaned = "".join(ch for ch in _html.unescape(uri or "").strip() if ord(ch) > 32)
+    if _SAFE_SRC_RE.match(cleaned):
+        return cleaned
+    return ""
+
+
+def _scrub_rendered_urls(rendered_html: str) -> str:
+    """Neutralize any non-http(s)/mailto/# href or non-http(s) src attributes."""
+
+    def _replace_attr(match: re.Match[str]) -> str:
+        attr = match.group(1)
+        quote = match.group(2)
+        raw_url = match.group(3)
+        normalized = "".join(
+            ch for ch in _html.unescape(raw_url).strip() if ord(ch) > 32
+        )
+        if attr.lower() == "href":
+            if _SAFE_HREF_RE.match(normalized):
+                return match.group(0)
+            return f"{attr}={quote}#{quote}"
+        if _SAFE_SRC_RE.match(normalized):
+            return match.group(0)
+        return f"{attr}={quote}{quote}"
+
+    return _HTML_URL_ATTR_RE.sub(_replace_attr, rendered_html)
+
+
+def render_safe_synthesis_html(markdown_text: str) -> str:
+    """Render untrusted LLM Markdown into safe HTML with raw HTML disabled.
+
+    Uses ``markdown_it.MarkdownIt("commonmark", {"html": False}).enable("table")``
+    so headings, lists, emphasis, and tables render cleanly while raw HTML tags
+    (``<script>``, ``<img onerror=...>``, ``<iframe>``) are HTML-escaped and
+    unsafe ``javascript:`` / ``data:`` links are neutralized.
+    """
+    text = (markdown_text or "").strip()
+    if not text:
+        return ""
+    try:
+        from markdown_it import MarkdownIt
+
+        md = MarkdownIt("commonmark", {"html": False}).enable("table")
+        rendered = md.render(text)
+    except Exception:  # noqa: BLE001
+        escaped = _html.escape(text, quote=True)
+        paragraphs = [
+            "<br>\n".join(block.splitlines())
+            for block in re.split(r"\n{2,}", escaped)
+            if block.strip()
+        ]
+        rendered = "\n".join(f"<p>{p}</p>" for p in paragraphs)
+    return _scrub_rendered_urls(rendered)
 
 # Default backtest lookback: 6 months
 BACKTEST_LOOKBACK_DAYS = 180
@@ -119,14 +185,13 @@ def run_batch_backtests(
     lookback_days: int = BACKTEST_LOOKBACK_DAYS,
 ) -> list[StockBacktestResult]:
     """Run all 3 strategies on each stock and return structured results."""
+    from arf.backtest_runner import BacktraderParams, StrategyBase, run_backtrader
     from arf.technical import (
         calculate_chip_distribution,
         calculate_technical_indicators,
         score_history,
         score_stock_technical,
     )
-    from webapp.backtest import run_backtrader
-    from webapp.schemas import BacktraderParams, StrategyBase
 
     start_date = as_of - timedelta(days=lookback_days + 120)  # extra for MA warm-up
     bt_start = as_of - timedelta(days=lookback_days)
@@ -647,6 +712,23 @@ def generate_report_html(report: ReportData, lang: str = "zh") -> str:
 
     from datetime import datetime
 
+    safe_synthesis = (
+        Markup(render_safe_synthesis_html(report.gemini_synthesis))
+        if report.gemini_synthesis
+        else Markup("")
+    )
+    safe_citations = []
+    for c in report.gemini_citations:
+        if isinstance(c, dict):
+            raw_uri = str(c.get("uri", "") or "")
+            title = str(c.get("title", "") or "")
+        else:
+            raw_uri = str(getattr(c, "uri", "") or "")
+            title = str(getattr(c, "title", "") or "")
+        clean_uri = _sanitize_citation_uri(raw_uri)
+        if clean_uri:
+            safe_citations.append({"title": title, "uri": clean_uri})
+
     html = template.render(
         s=strings,
         as_of=report.as_of.isoformat(),
@@ -661,8 +743,8 @@ def generate_report_html(report: ReportData, lang: str = "zh") -> str:
         thermo_chart=report.thermo_chart_html,
         valuation_chart=report.valuation_chart_html,
         backtest_cards=bt_cards,
-        gemini_synthesis=report.gemini_synthesis,
-        gemini_citations=report.gemini_citations,
+        gemini_synthesis=safe_synthesis,
+        gemini_citations=safe_citations,
     )
     return html
 
@@ -686,7 +768,7 @@ def generate_oneclick_report(
     # Gemini synthesis
     if enable_gemini and os.getenv("GEMINI_API_KEY"):
         try:
-            from webapp.gemini import generate_weekly_synthesis
+            from arf.gemini import generate_weekly_synthesis
             synthesis_result = generate_weekly_synthesis(report_data, lang=lang)
             report_data.gemini_synthesis = synthesis_result.get("report_text", "")
             report_data.gemini_citations = [
