@@ -1,7 +1,9 @@
 """Deterministic financial and analytical tools callable by the ARF Agent."""
 from __future__ import annotations
 
+import contextlib
 import logging
+import re
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -13,23 +15,49 @@ from arf.db import init_db
 
 log = logging.getLogger(__name__)
 
+_DISALLOWED_SQL_RE = re.compile(
+    r"\b("
+    r"DROP|DELETE|UPDATE|INSERT|ALTER|TRUNCATE|CREATE|REPLACE|"
+    r"COPY|ATTACH|DETACH|INSTALL|LOAD|EXPORT|IMPORT|CALL|EXECUTE|PRAGMA|SET|"
+    r"QUERY|QUERY_TABLE|DUCKDB_\w*|CURRENT_SETTING|GETENV|"
+    r"READ_CSV\w*|READ_PARQUET\w*|READ_JSON\w*|READ_TEXT\w*|READ_NDJSON\w*|"
+    r"READ_BLOB\w*|READ_XLSX\w*|PARQUET_SCAN\w*|CSV_SCAN\w*|JSON_SCAN\w*|"
+    r"SQLITE_\w*|POSTGRES_\w*|MYSQL_\w*|GLOB|HTTPFS|HTTP_GET|HTTP_POST"
+    r")\b",
+    re.IGNORECASE,
+)
 
-def _connect_db(db_path: Path = Path("data/arf.db")) -> duckdb.DuckDBPyConnection:
-    """Return a connection to DuckDB for query tools.
 
-    Connects using a configuration compatible with any existing open connection
-    in the same process (such as Streamlit's cached connection in webapp/data.py),
-    avoiding DuckDB's "different configuration than existing connections" error.
-    Read-only safety is enforced by ``query_quant_database``'s SELECT-only validation.
+def _connect_db_with_mode(
+    db_path: Path = Path("data/arf.db"),
+) -> tuple[duckdb.DuckDBPyConnection, bool]:
+    """Return ``(conn, is_exclusive_readonly)`` for DuckDB query tools.
+
+    Prefers ``read_only=True`` so untrusted agent queries cannot mutate DuckDB.
+    Falls back to a compatible same-process connection only when the process
+    already holds an open read-write connection to the same file (e.g. Streamlit's
+    cached connection in webapp/data.py), avoiding DuckDB's configuration-mismatch
+    exception.
+
+    When an existing standalone database is missing required snapshot columns,
+    closes the read-only handle and migrates via ``init_db()`` (re-opening
+    read-only afterward), raising the active-writer error only if opening
+    read-write fails due to a lock.
     """
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    read_only = False
+    read_only = True
     try:
-        conn = duckdb.connect(str(db_path))
-    except duckdb.ConnectionException:
         conn = duckdb.connect(str(db_path), read_only=True)
-        read_only = True
+    except duckdb.ConnectionException:
+        conn = duckdb.connect(str(db_path), read_only=False)
+        read_only = False
+    except duckdb.IOException:
+        if not db_path.exists():
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            return init_db(db_path), False
+        raise
 
+    needs_migration = False
+    migration_cause: Exception | None = None
     try:
         conn.execute("SELECT 1 FROM snapshots LIMIT 0")
         snapshot_columns = {row[0] for row in conn.execute("DESCRIBE snapshots").fetchall()}
@@ -47,21 +75,37 @@ def _connect_db(db_path: Path = Path("data/arf.db")) -> duckdb.DuckDBPyConnectio
             "financial_fx_usd",
         }
         if not required_columns.issubset(snapshot_columns):
-            conn.close()
-            if read_only:
+            needs_migration = True
+    except duckdb.CatalogException as exc:
+        needs_migration = True
+        migration_cause = exc
+
+    if needs_migration:
+        conn.close()
+        if read_only:
+            try:
+                rw_probe = duckdb.connect(str(db_path), read_only=False)
+                rw_probe.close()
+            except (duckdb.IOException, duckdb.ConnectionException) as lock_exc:
                 raise RuntimeError(
                     f"DuckDB schema at {db_path} requires migration, but the database "
                     "was opened read-only; retry after the active writer releases its lock."
-                )
-            return init_db(db_path)
-    except duckdb.CatalogException as exc:
-        conn.close()
+                ) from (migration_cause or lock_exc)
+        migrated = init_db(db_path)
         if read_only:
-            raise RuntimeError(
-                f"DuckDB schema at {db_path} requires migration, but the database "
-                "was opened read-only; retry after the active writer releases its lock."
-            ) from exc
-        return init_db(db_path)
+            migrated.close()
+            try:
+                return duckdb.connect(str(db_path), read_only=True), True
+            except duckdb.ConnectionException:
+                return duckdb.connect(str(db_path), read_only=False), False
+        return migrated, False
+
+    return conn, read_only
+
+
+def _connect_db(db_path: Path = Path("data/arf.db")) -> duckdb.DuckDBPyConnection:
+    """Return a read-only connection to DuckDB for query tools."""
+    conn, _ = _connect_db_with_mode(db_path)
     return conn
 
 
@@ -130,19 +174,39 @@ def query_quant_database(
     max_rows: int = 50,
 ) -> list[dict[str, Any]]:
     """Execute a safe, read-only SQL query against DuckDB and return rows as dicts."""
-    clean_sql = sql_query.strip().rstrip(";")
-    if not clean_sql.upper().startswith("SELECT"):
+    raw_sql = (sql_query or "").strip()
+    if not raw_sql:
         raise ValueError("Only SELECT queries are permitted.")
 
-    # Guard against mutations
-    disallowed = ["DROP", "DELETE", "UPDATE", "INSERT", "ALTER", "TRUNCATE"]
-    upper_tokens = clean_sql.upper().split()
-    for token in disallowed:
-        if token in upper_tokens:
-            raise ValueError(f"Disallowed DDL/DML keyword in query: {token}")
+    masked_raw = re.sub(r"'(?:[^']|'')*'", "''", raw_sql)
+    if "--" in masked_raw or "/*" in masked_raw or "*/" in masked_raw:
+        raise ValueError("SQL comments are not permitted in query_quant_database.")
 
-    conn = _connect_db(db_path)
+    clean_sql = raw_sql.rstrip(";").strip()
+    masked_sql = masked_raw.rstrip(";").strip()
+    if not re.match(r"^(SELECT|WITH)\b", masked_sql, re.IGNORECASE):
+        raise ValueError("Only SELECT queries are permitted.")
+
+    bad_match = _DISALLOWED_SQL_RE.search(masked_sql)
+    if bad_match:
+        raise ValueError(
+            f"Disallowed DDL/DML keyword or external function in query: {bad_match.group(0).upper()}"
+        )
+
+    if ";" in masked_sql:
+        raise ValueError("Multiple SQL statements are not permitted.")
+
+    if re.search(r"\b(?:FROM|JOIN)\s+'", raw_sql, re.IGNORECASE):
+        raise ValueError("Direct file-path table literals are not permitted.")
+
+    conn, is_exclusive_readonly = _connect_db_with_mode(db_path)
     try:
+        # `enable_external_access` is instance-global in DuckDB: only set it on
+        # an exclusively-owned read-only connection so we never break ATTACH or
+        # file operations on a shared same-process read-write connection.
+        if is_exclusive_readonly:
+            with contextlib.suppress(Exception):
+                conn.execute("SET enable_external_access = false")
         df = conn.execute(clean_sql).fetchdf()
         if max_rows and len(df) > max_rows:
             df = df.head(max_rows)

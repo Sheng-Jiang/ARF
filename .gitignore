@@ -2,6 +2,8 @@ data/*.db
 data/*.db.wal
 data/*.wal
 data/snapshots/*.parquet
+data/packets/
+data/proposals/
 reports/*.md
 reports/*.html
 reports/*.parquet

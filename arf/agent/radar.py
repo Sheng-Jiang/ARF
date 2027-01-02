@@ -141,9 +141,13 @@ def discover_supply_chain_candidates(
     theme: str,
     api_key: str | None = None,
     db_path: Path = Path("data/arf.db"),
-    stage_to_db: bool = True,
+    stage_to_db: bool = False,
 ) -> list[CandidateCompany]:
-    """Discover unmapped or emerging AI supply chain beneficiaries using Gemini with Google Search."""
+    """Discover unmapped or emerging AI supply chain beneficiaries using Gemini with Google Search.
+
+    Defaults to ``stage_to_db=False`` so open-web GoogleSearch sessions never
+    mutate DuckDB unless an explicit operator workflow opts in.
+    """
     key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     if not key or key.startswith("PLACEHOLDER"):
         raise RuntimeError("GEMINI_API_KEY is required for candidate discovery.")

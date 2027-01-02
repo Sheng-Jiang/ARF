@@ -57,6 +57,9 @@ arf-replay = "arf.replay:main"
 arf-lead-lag = "arf.strategy.lead_lag:main"
 arf-mcp = "arf.mcp_server:main"
 arf-alerts = "arf.alerts:main"
+arf-cio = "arf.agent.cio_loop:main"
+arf-book = "arf.book_cli:main"
+arf-diligence = "arf.diligence_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

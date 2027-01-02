@@ -29,6 +29,17 @@ pytest tests/
 
 # Lint
 ruff check arf/
+
+# Zero-GUI Agentic CIO Surfaces (ADR-003)
+# Lazy-loaded operational playbooks: skills/{cio-morning-brief,monday-ic-rotation,vertical-diligence,flagship-publishing}/SKILL.md
+# Full reference manual: docs/ADR003_AGENTIC_OPERATIONS.md
+arf-book status --format json                 # Live Dual-Book MTM & 5-Layer/cluster policy audit
+arf-book plan --portfolio cn_hk_100k ...      # Stage deterministic trade rotation Diff (no live write)
+arf-book apply data/proposals/<slug>.plan.json --publish-gcs
+arf-cio --format json                         # Read-only 5-stage CIO Watchdog & G1-G4 proposals
+arf-diligence list | plan | apply             # Headless 10-criterion diligence WriteGate
+arf-mcp --db data/arf.db                      # Stateless read-only AX-5 MCP server (Tools #1-10)
+python scripts/verify_memo_numbers.py --draft reports/memo/<slug>.md --db data/arf.db
 ```
 
 ## Architecture

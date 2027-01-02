@@ -34,6 +34,153 @@ from arf.fetchers.fx import (
 log = logging.getLogger(__name__)
 
 DEFAULT_CIO_BOOK_PATH = Path(__file__).resolve().parents[1] / "config" / "cio_book.yaml"
+DEFAULT_UNIVERSE_PATH = Path(__file__).resolve().parents[1] / "config" / "universe.yaml"
+
+# Horizontal status/geography tags in config/universe.yaml that span unrelated
+# value-chain layers and must not be aggregated as a single supply-chain factor.
+_UMBRELLA_THEME_TAGS: frozenset[str] = frozenset({"eu_chokepoint", "private_watch"})
+
+# Canonical supply-chain sub-factor clusters for core & newcomer AI stack names
+# whose ``themes`` list in config/universe.yaml is empty.
+_CANONICAL_SUBFACTOR_BY_TICKER: dict[str, str] = {
+    # Optical transceivers, laser chips & optical components
+    "300308.SZ": "optical_interconnect",
+    "300502.SZ": "optical_interconnect",
+    "300394.SZ": "optical_interconnect",
+    "688498.SH": "optical_interconnect",
+    "002281.SZ": "optical_interconnect",
+    "300151.SZ": "optical_interconnect",
+    "COHR": "optical_interconnect",
+    "LITE": "optical_interconnect",
+    # HBM / DRAM / memory interface
+    "MU": "hbm_memory",
+    "688825.SH": "hbm_memory",
+    "688008.SH": "hbm_memory",
+    "603986.SH": "hbm_memory",
+    # Foundry & advanced packaging (CoWoS / OSAT)
+    "TSM": "foundry_packaging",
+    "688981.SH": "foundry_packaging",
+    "0981.HK": "foundry_packaging",
+    "1347.HK": "foundry_packaging",
+    "600584.SH": "foundry_packaging",
+    # Semiconductor lithography, WFE & EDA
+    "ASML": "semi_equipment_eda",
+    "KLAC": "semi_equipment_eda",
+    "LRCX": "semi_equipment_eda",
+    "AMAT": "semi_equipment_eda",
+    "SNPS": "semi_equipment_eda",
+    "002371.SZ": "semi_equipment_eda",
+    "688012.SH": "semi_equipment_eda",
+    # Sovereign / domestic compute accelerators
+    "688256.SH": "sovereign_compute",
+    "688041.SH": "sovereign_compute",
+    "688047.SH": "sovereign_compute",
+    "688795.SH": "sovereign_compute",
+    "688802.SH": "sovereign_compute",
+    "688801.SH": "sovereign_compute",
+    "6082.HK": "sovereign_compute",
+    "300474.SZ": "sovereign_compute",
+    "HUAWEI": "sovereign_compute",
+    # Global GPU / CPU / IP compute accelerators
+    "NVDA": "gpu_accelerators",
+    "AMD": "gpu_accelerators",
+    "INTC": "gpu_accelerators",
+    "CBRS": "gpu_accelerators",
+    "ARM": "gpu_accelerators",
+    "QCOM": "gpu_accelerators",
+    "688521.SH": "gpu_accelerators",
+    # Custom ASIC & AI Ethernet / fabric switching
+    "AVGO": "asic_networking",
+    "MRVL": "asic_networking",
+    "ANET": "asic_networking",
+    "CSCO": "asic_networking",
+    "ALAB": "asic_networking",
+    "000063.SZ": "asic_networking",
+    "000938.SZ": "asic_networking",
+    # AI server ODM & high-layer PCB hardware
+    "002463.SZ": "server_pcb_hardware",
+    "601138.SH": "server_pcb_hardware",
+    "000977.SZ": "server_pcb_hardware",
+    "603019.SH": "server_pcb_hardware",
+    "DELL": "server_pcb_hardware",
+    "SMCI": "server_pcb_hardware",
+    "0992.HK": "server_pcb_hardware",
+    # Power generation, grid & data-center liquid cooling
+    "VRT": "power_cooling_grid",
+    "CEG": "power_cooling_grid",
+    "VST": "power_cooling_grid",
+    "NEE": "power_cooling_grid",
+    "WMB": "power_cooling_grid",
+    "OKLO": "power_cooling_grid",
+    "GEV": "power_cooling_grid",
+    "SMEGF": "power_cooling_grid",
+    "SBGSF": "power_cooling_grid",
+    "ABBNY": "power_cooling_grid",
+    "SU.PA": "power_cooling_grid",
+    "ABBN.SW": "power_cooling_grid",
+    "300750.SZ": "power_cooling_grid",
+    "600268.SH": "power_cooling_grid",
+    "300017.SZ": "power_cooling_grid",
+    # Colocation IDC, neocloud & orbital infra
+    "EQIX": "datacenter_neocloud",
+    "DLR": "datacenter_neocloud",
+    "GDS": "datacenter_neocloud",
+    "VNET": "datacenter_neocloud",
+    "CRWV": "datacenter_neocloud",
+    "NBIS": "datacenter_neocloud",
+    "SPCX": "datacenter_neocloud",
+    # Frontier L4 foundation model labs
+    "ANT": "foundation_models",
+    "OPENAI": "foundation_models",
+    "MOONSHOT": "foundation_models",
+    "2513.HK": "foundation_models",
+    "0100.HK": "foundation_models",
+    "0020.HK": "foundation_models",
+    "6682.HK": "foundation_models",
+    # Cloud hyperscalers & data-cloud platforms
+    "MSFT": "cloud_hyperscalers",
+    "GOOGL": "cloud_hyperscalers",
+    "AMZN": "cloud_hyperscalers",
+    "META": "cloud_hyperscalers",
+    "ORCL": "cloud_hyperscalers",
+    "BABA": "cloud_hyperscalers",
+    "BIDU": "cloud_hyperscalers",
+    "0700.HK": "cloud_hyperscalers",
+    "SNOW": "cloud_hyperscalers",
+    "DATABRICKS": "cloud_hyperscalers",
+    # Enterprise AI SaaS & workflow software
+    "CRM": "enterprise_ai_saas",
+    "NOW": "enterprise_ai_saas",
+    "ADBE": "enterprise_ai_saas",
+    "SAP": "enterprise_ai_saas",
+    "688111.SH": "enterprise_ai_saas",
+    "002230.SZ": "enterprise_ai_saas",
+    "300033.SZ": "enterprise_ai_saas",
+    "688787.SH": "enterprise_ai_saas",
+    "300496.SZ": "enterprise_ai_saas",
+    # Physical AI, autonomous mobility & robotics
+    "TSLA": "physical_ai_robotics",
+    "UBER": "physical_ai_robotics",
+    "SERV": "physical_ai_robotics",
+    "9868.HK": "physical_ai_robotics",
+    "1810.HK": "physical_ai_robotics",
+    "002594.SZ": "physical_ai_robotics",
+    "9660.HK": "physical_ai_robotics",
+    "2533.HK": "physical_ai_robotics",
+    "9880.HK": "physical_ai_robotics",
+    "688836.SH": "physical_ai_robotics",
+    "002415.SZ": "physical_ai_robotics",
+    "603501.SH": "physical_ai_robotics",
+    "STM": "physical_ai_robotics",
+    "IFNNY": "physical_ai_robotics",
+    "IFX.DE": "physical_ai_robotics",
+    # Consumer AI ecosystems
+    "AAPL": "consumer_internet_ai",
+    "3690.HK": "consumer_internet_ai",
+    "PDD": "consumer_internet_ai",
+    "1024.HK": "consumer_internet_ai",
+    "BYTEDANCE": "consumer_internet_ai",
+}
 
 # Live copy published to GCS so rotations ship without rebuilding the images.
 # Override the object key with CIO_BOOK_GCS_OBJECT if needed.
@@ -572,10 +719,17 @@ def _reconstruct_ledger_as_of(
                     del by_ticker[ticker]
                 else:
                     cur_ccy = _infer_currency(cur.ticker, cur.currency)
+                    cur_cb = float(cur.cost_basis or 0.0)
                     cur_fx = 1.0 if cur_ccy == base_ccy else float(cur.cost_fx_rate or 1.0)
-                    pre_cost_base = cur_shares * float(cur.cost_basis or 0.0) * cur_fx - proceeds_base
+                    pre_cost_base = cur_shares * cur_cb * cur_fx - proceeds_base
                     cur.shares = rem_shares
-                    cur.cost_basis = max(pre_cost_base / (rem_shares * cur_fx), 1e-6)
+                    if cur_ccy == base_ccy:
+                        cur.cost_basis = max(pre_cost_base / rem_shares, 1e-6)
+                    else:
+                        pre_cost_local = cur_shares * cur_cb - float(t.shares) * float(t.price)
+                        pre_cb_local = max(pre_cost_local / rem_shares, 1e-6)
+                        cur.cost_basis = pre_cb_local
+                        cur.cost_fx_rate = max(pre_cost_base / (rem_shares * pre_cb_local), 1e-6)
         else:
             sell_realized = float(t.realized_pnl or 0.0)
             cash -= proceeds_base
@@ -590,12 +744,19 @@ def _reconstruct_ledger_as_of(
             if ticker in by_ticker:
                 cur = by_ticker[ticker]
                 cur_shares = float(cur.shares or 0.0)
+                cur_cb = float(cur.cost_basis or 0.0)
                 cur_ccy = _infer_currency(cur.ticker, cur.currency)
                 cur_fx = 1.0 if cur_ccy == base_ccy else float(cur.cost_fx_rate or 1.0)
                 new_shares = cur_shares + float(t.shares)
-                new_cost_base = cur_shares * float(cur.cost_basis or 0.0) * cur_fx + restored_cost_base
+                new_cost_base = cur_shares * cur_cb * cur_fx + restored_cost_base
                 cur.shares = new_shares
-                cur.cost_basis = max(new_cost_base / (new_shares * cur_fx), 1e-6)
+                if cur_ccy == base_ccy:
+                    cur.cost_basis = max(new_cost_base / new_shares, 1e-6)
+                else:
+                    new_cost_local = cur_shares * cur_cb + (restored_cost_base / restored_fx)
+                    new_cb_local = max(new_cost_local / new_shares, 1e-6)
+                    cur.cost_basis = new_cb_local
+                    cur.cost_fx_rate = max(new_cost_base / (new_shares * new_cb_local), 1e-6)
             else:
                 by_ticker[ticker] = BookHolding(
                     ticker=ticker,
@@ -781,4 +942,248 @@ def evaluate_portfolio_mtm(
             "cash_pct": round(effective_cash / nav, 6) if nav > 0 else 0.0,
             "as_of_date": max_live_date,
         },
+    }
+
+
+def _load_universe_policy_metadata(
+    universe_path: Path | None = None,
+) -> tuple[dict[str, list[str]], dict[str, str], dict[str, str]]:
+    """Load (themes_by_ticker, layer_by_ticker, notes_by_ticker) from universe YAML."""
+    target = universe_path if universe_path is not None else DEFAULT_UNIVERSE_PATH
+    if not target.exists():
+        return {}, {}, {}
+    try:
+        raw = yaml.safe_load(target.read_text(encoding="utf-8")) or []
+    except (OSError, yaml.YAMLError) as exc:
+        log.warning("Unable to read universe metadata from %s: %s", target, exc)
+        return {}, {}, {}
+    if not isinstance(raw, list):
+        return {}, {}, {}
+
+    themes_map: dict[str, list[str]] = {}
+    layer_map: dict[str, str] = {}
+    notes_map: dict[str, str] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        tk = str(item.get("ticker") or "").strip().upper()
+        if not tk:
+            continue
+        layer_val = str(item.get("layer") or "").strip().upper()
+        if layer_val in {"L1", "L2", "L3", "L4", "L5"}:
+            layer_map[tk] = layer_val
+        raw_themes = item.get("themes") or []
+        if isinstance(raw_themes, list):
+            filtered = [
+                str(tag).strip()
+                for tag in raw_themes
+                if str(tag).strip() and str(tag).strip() not in _UMBRELLA_THEME_TAGS
+            ]
+            if filtered:
+                themes_map[tk] = list(dict.fromkeys(filtered))
+        notes_val = str(item.get("notes") or "").strip()
+        if notes_val:
+            notes_map[tk] = notes_val
+    return themes_map, layer_map, notes_map
+
+
+def _infer_subfactors_from_notes(notes: str) -> list[str]:
+    lowered = notes.lower()
+    if any(k in lowered for k in ("optical", "optics", "transceiver", "光模块", "光芯片", "光互联")):
+        return ["optical_interconnect"]
+    if any(k in lowered for k in ("hbm", "dram", "memory", "存储", "内存")):
+        return ["hbm_memory"]
+    if any(k in lowered for k in ("foundry", "packaging", "cowos", "晶圆", "封测")):
+        return ["foundry_packaging"]
+    if any(k in lowered for k in ("pcb", "server", "服务器")):
+        return ["server_pcb_hardware"]
+    if any(k in lowered for k in ("cooling", "nuclear", "grid", "液冷", "电网", "核能")):
+        return ["power_cooling_grid"]
+    return []
+
+
+def _resolve_position_subfactors(
+    row: dict[str, Any],
+    ticker: str,
+    themes_map: dict[str, list[str]],
+    notes_map: dict[str, str],
+) -> list[str]:
+    for col in ("subfactor", "theme", "themes"):
+        val = row.get(col)
+        if isinstance(val, (list, tuple)):
+            tags = [
+                str(item).strip()
+                for item in val
+                if str(item).strip() and str(item).strip() not in _UMBRELLA_THEME_TAGS
+            ]
+            if tags:
+                return list(dict.fromkeys(tags))
+        elif val is not None and not pd.isna(val):
+            tag = str(val).strip()
+            if tag and tag not in _UMBRELLA_THEME_TAGS:
+                return [tag]
+
+    if ticker in themes_map:
+        return themes_map[ticker]
+    if ticker in _CANONICAL_SUBFACTOR_BY_TICKER:
+        return [_CANONICAL_SUBFACTOR_BY_TICKER[ticker]]
+    if ticker in notes_map:
+        inferred = _infer_subfactors_from_notes(notes_map[ticker])
+        if inferred:
+            return inferred
+    return [ticker]
+
+
+def evaluate_portfolio_policy(
+    positions_df: pd.DataFrame,
+    universe_path: Path | None = None,
+) -> dict[str, Any]:
+    """Evaluate 5-layer allocation bounds, sub-factor concentration, and hard vetoes.
+
+    Promotes portfolio risk policy out of Streamlit views so the Webapp, MCP
+    server, and headless ``arf-book`` WriteGate CLI share one deterministic
+    source of truth (`ADR-003` Decision 1).
+    """
+    if positions_df is None or positions_df.empty:
+        return {
+            "l1_l3_weight": 0.0,
+            "l4_l5_weight": 0.0,
+            "max_single_weight": 0.0,
+            "max_single_ticker": None,
+            "subfactor_clusters": {},
+            "max_cluster_weight": 0.0,
+            "max_cluster_name": None,
+            "warnings": [],
+            "vetoes": [],
+            "has_veto": False,
+            "passed": True,
+        }
+
+    themes_map, layer_map, notes_map = _load_universe_policy_metadata(universe_path)
+
+    l1_l3_total = 0.0
+    l4_l5_total = 0.0
+    max_single_weight = 0.0
+    max_single_ticker: str | None = None
+    cluster_totals: dict[str, float] = {}
+    vetoes: list[dict[str, Any]] = []
+
+    for _, series in positions_df.iterrows():
+        row = series.to_dict()
+        ticker = str(row.get("ticker") or "").strip().upper()
+        raw_weight = row.get("weight_pct", 0.0)
+        weight = float(raw_weight) if raw_weight is not None and pd.notna(raw_weight) else 0.0
+
+        raw_layer = str(row.get("layer") or "").strip().upper()
+        layer = (
+            raw_layer
+            if raw_layer in {"L1", "L2", "L3", "L4", "L5"}
+            else layer_map.get(ticker, raw_layer)
+        )
+        if layer in {"L1", "L2", "L3"}:
+            l1_l3_total += weight
+        elif layer in {"L4", "L5"}:
+            l4_l5_total += weight
+
+        if ticker and (max_single_ticker is None or weight > max_single_weight):
+            max_single_weight = weight
+            max_single_ticker = ticker
+
+        if ticker and weight > 0.0:
+            for tag in _resolve_position_subfactors(row, ticker, themes_map, notes_map):
+                cluster_totals[tag] = cluster_totals.get(tag, 0.0) + weight
+
+        froth_raw = row.get("froth_flag")
+        if froth_raw is not None and pd.notna(froth_raw) and bool(froth_raw):
+            vetoes.append({
+                "code": "FROTH_VETO",
+                "ticker": ticker,
+                "flag": "froth_flag",
+                "message": f"{ticker}: held position triggers Froth circuit breaker (froth_flag=True).",
+                "message_zh": f"持仓 {ticker} 触发估值泡沫熔断 (Froth Flag)。",
+                "message_en": f"Held position {ticker} triggers Froth circuit breaker (froth_flag=True).",
+            })
+
+        sflag_raw = row.get("solvency_stress_flag")
+        if sflag_raw is not None and pd.notna(sflag_raw) and bool(sflag_raw):
+            vetoes.append({
+                "code": "SOLVENCY_VETO",
+                "ticker": ticker,
+                "flag": "solvency_stress_flag",
+                "message": f"{ticker}: held position triggers Solvency Stress S-Flag (solvency_stress_flag=True).",
+                "message_zh": f"持仓 {ticker} 触发偿债压力熔断 (S-Flag)。",
+                "message_en": f"Held position {ticker} triggers Solvency Stress S-Flag (solvency_stress_flag=True).",
+            })
+
+    sorted_clusters = dict(
+        sorted(
+            ((name, round(val, 6)) for name, val in cluster_totals.items()),
+            key=lambda item: (-item[1], item[0]),
+        )
+    )
+    if sorted_clusters:
+        max_cluster_name, max_cluster_weight = next(iter(sorted_clusters.items()))
+    else:
+        max_cluster_name, max_cluster_weight = None, 0.0
+
+    l1_l3_weight = round(l1_l3_total, 6)
+    l4_l5_weight = round(l4_l5_total, 6)
+    max_single_weight = round(max_single_weight, 6)
+
+    warnings: list[dict[str, Any]] = []
+    if not (0.60 - 1e-9 <= l1_l3_total <= 0.75 + 1e-9):
+        warnings.append({
+            "code": "L1_L3_BAND",
+            "metric": "l1_l3_weight",
+            "value": l1_l3_weight,
+            "message": f"L1-L3 weight ({l1_l3_weight:.1%}) is outside the policy range of 60-75%.",
+            "message_zh": "L1-L3 建议区间为 60-75%。",
+            "message_en": "L1-L3 is outside the policy range of 60-75%.",
+        })
+    if l4_l5_total > 0.30 + 1e-9:
+        warnings.append({
+            "code": "L4_L5_CAP",
+            "metric": "l4_l5_weight",
+            "value": l4_l5_weight,
+            "message": f"L4-L5 weight ({l4_l5_weight:.1%}) exceeds 30%.",
+            "message_zh": "L4-L5 权重超过 30%。",
+            "message_en": "L4-L5 weight exceeds 30%.",
+        })
+    if max_single_weight > 0.30 + 1e-9:
+        warnings.append({
+            "code": "SINGLE_POSITION_CAP",
+            "metric": "max_single_weight",
+            "ticker": max_single_ticker,
+            "value": max_single_weight,
+            "message": (
+                f"Single-position weight ({max_single_ticker}: {max_single_weight:.1%}) exceeds 30%."
+            ),
+            "message_zh": f"单一持仓 ({max_single_ticker}) 权重超过 30%。",
+            "message_en": f"Single-position exposure ({max_single_ticker}) exceeds 30%.",
+        })
+    if max_cluster_weight > 0.30 + 1e-9:
+        warnings.append({
+            "code": "SUBFACTOR_CLUSTER_CAP",
+            "metric": "max_cluster_weight",
+            "cluster": max_cluster_name,
+            "value": max_cluster_weight,
+            "message": (
+                f"Sub-factor cluster exposure ({max_cluster_name}: {max_cluster_weight:.1%}) exceeds 30%."
+            ),
+            "message_zh": f"最大子因子暴露 ({max_cluster_name}: {max_cluster_weight:.1%}) 超过 30%。",
+            "message_en": f"Largest sub-factor exposure ({max_cluster_name}: {max_cluster_weight:.1%}) exceeds 30%.",
+        })
+
+    return {
+        "l1_l3_weight": l1_l3_weight,
+        "l4_l5_weight": l4_l5_weight,
+        "max_single_weight": max_single_weight,
+        "max_single_ticker": max_single_ticker,
+        "subfactor_clusters": sorted_clusters,
+        "max_cluster_weight": max_cluster_weight,
+        "max_cluster_name": max_cluster_name,
+        "warnings": warnings,
+        "vetoes": vetoes,
+        "has_veto": bool(vetoes),
+        "passed": not warnings and not vetoes,
     }

@@ -5,12 +5,15 @@ from __future__ import annotations
 import math
 from datetime import date
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
+import pandas as pd
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 DiligenceVerdict = Literal["GO", "CONDITIONAL", "NO_GO"]
+
+DEFAULT_SKILLS_DIR = Path(__file__).resolve().parents[1] / "config" / "skills"
 
 CRITICAL_VETO_MIN_WEIGHT = 0.12
 CRITICAL_VETO_MAX_SCORE = 3.0
@@ -119,7 +122,7 @@ class DiligenceAssessment(BaseModel):
 
 
 def load_scorecards(
-    skills_dir: Path = Path("config/skills"),
+    skills_dir: Path = DEFAULT_SKILLS_DIR,
 ) -> dict[str, DiligenceScorecard]:
     """Load all diligence scorecards (YAML templates containing ``criteria``)."""
     scorecards: dict[str, DiligenceScorecard] = {}
@@ -358,3 +361,81 @@ def render_diligence_memo_markdown(assessment: DiligenceAssessment) -> str:
         "Verdicts and vetoes are computed outside any LLM._",
     ])
     return "\n".join(lines).rstrip() + "\n"
+
+
+def extract_snapshot_quant_context(
+    conn: Any,
+    ticker: str,
+    *,
+    as_of_date: date | None = None,
+) -> dict[str, object]:
+    """Read-only snapshot quantitative context lookup for a scored ticker."""
+    clean = ticker.strip().upper()
+    if not clean:
+        return {}
+    try:
+        if as_of_date is not None:
+            df = conn.execute(
+                """
+                SELECT * FROM snapshots
+                WHERE UPPER(ticker) = ? AND as_of_date <= ?
+                ORDER BY as_of_date DESC LIMIT 1
+                """,
+                [clean, as_of_date],
+            ).fetchdf()
+        else:
+            df = conn.execute(
+                """
+                SELECT * FROM snapshots
+                WHERE UPPER(ticker) = ?
+                ORDER BY as_of_date DESC LIMIT 1
+                """,
+                [clean],
+            ).fetchdf()
+    except Exception:
+        return {}
+
+    if df.empty:
+        return {}
+
+    row = df.iloc[0].to_dict()
+    fields = (
+        ("as_of_date", "as_of_date"),
+        ("leg", "leg"),
+        ("layer", "layer"),
+        ("cohort", "cohort"),
+        ("price", "price"),
+        ("currency", "currency"),
+        ("market_cap_usd", "market_cap_usd"),
+        ("arf", "arf"),
+        ("decile", "decile"),
+        ("e_score", "e_score"),
+        ("v_score", "v_score"),
+        ("roe", "roe"),
+        ("ps_ratio", "ps_ratio"),
+        ("forward_pe", "forward_pe"),
+        ("implied_growth", "implied_growth"),
+        ("froth_flag", "froth_flag"),
+        ("solvency_stress_flag", "solvency_stress_flag"),
+        ("net_debt_to_ebitda", "net_debt_to_ebitda"),
+        ("interest_coverage", "interest_coverage"),
+    )
+    out: dict[str, object] = {}
+    for col, label in fields:
+        val = row.get(col)
+        if val is None or pd.isna(val):
+            continue
+        if isinstance(val, pd.Timestamp):
+            out[label] = val.date().isoformat()
+        elif isinstance(val, date):
+            out[label] = val.isoformat()
+        elif _is_bool_like(val):
+            out[label] = bool(val)
+        elif isinstance(val, (int, float)):
+            num = float(val)
+            if not math.isfinite(num):
+                continue
+            out[label] = int(round(num)) if col == "decile" else round(num, 4)
+        else:
+            out[label] = str(val)
+    return out

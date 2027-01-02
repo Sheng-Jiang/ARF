@@ -6,10 +6,11 @@ import logging
 import pandas as pd
 import streamlit as st
 
+from arf import gemini
 from arf.agent.radar import discover_supply_chain_candidates, scan_valuation_anomalies
 from arf.agent.thesis import generate_opportunity_card
 from arf.db import query_candidates, query_theses
-from webapp import data, gemini
+from webapp import data
 from webapp.auth import can_operate, render_operator_action_hint
 from webapp.mobile import inject_mobile_css
 from webapp.ui import badge_ai_draft, badge_computed, render_context_bar, render_sidebar, tr
@@ -182,7 +183,7 @@ with tab_radar:
         if not _is_op:
             render_operator_action_hint(tr("生成并写入 Opportunity Card", "Opportunity Card generation"))
 
-        if trigger_thesis and target_ticker:
+        if trigger_thesis and target_ticker and _is_op:
             with st.spinner(tr("Agent 正在结合 Gemini Flash 进行 Bull vs Bear 研判并检索全球最新动态...", "Agent is running Bull vs Bear analysis with Gemini Flash and searching the latest global developments...")):
                 try:
                     card = generate_opportunity_card(
@@ -237,7 +238,7 @@ with tab_discovery:
     if not _is_op_disc:
         render_operator_action_hint(tr("全网供应链探针扫描与入库", "Live supply-chain discovery scan"))
 
-    if run_discovery and theme_input:
+    if run_discovery and theme_input and _is_op_disc:
         with st.spinner(tr("Agent 正在调用 Google Search 遍历产业上下游供应商与客户名录...", "Agent is using Google Search to traverse upstream/downstream supplier and customer lists...")):
             try:
                 candidates = discover_supply_chain_candidates(
