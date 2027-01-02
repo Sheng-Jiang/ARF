@@ -54,14 +54,14 @@ _PRODUCT_VERSION_AFTER_RE = re.compile(
 _ARF_CLAIM_RE = re.compile(
     r"(?<![ΔA-Za-z0-9_])\bARF"
     r"(?:\s+score)?"
-    r"(?:\s*(?:[:=]|of|is|at|为)\s*|\s+)"
+    r"(?:\s*(?:[:：=]|of|is|at|为)\s*|\s+)"
     r"~?\s*(-?\d+(?:\.\d+)?)"
-    r"(?![A-Za-z0-9_]|\.\d|\s*[–—-]\s*\d|\s*%)",
+    r"(?![A-Za-z0-9_]|\.\d|\s*[–—-]\s*\d|\s*[%％])",
     re.IGNORECASE,
 )
 
 _DECILE_WORD_RE = re.compile(
-    r"\bdecile(?:\s*(?:[:=]|of|is|at)\s*|\s+)D?(10|[1-9])\b"
+    r"\bdecile(?:\s*(?:[:：=]|of|is|at|为)\s*|\s+)D?(10|[1-9])\b"
     r"(?![A-Za-z0-9_]|\.[A-Za-z0-9]|\s*[–—-]\s*D?\d|\s*(?:→|->)\s*D?(?:10|[1-9])\b)",
     re.IGNORECASE,
 )
@@ -73,21 +73,21 @@ _DECILE_TOKEN_RE = re.compile(
 
 _ROE_PREFIX_RE = re.compile(
     r"(?<![ΔA-Za-z0-9_])(?:扣非\s*)?\bROE"
-    r"(?:\s*(?:[:=]|of|is|at|为)\s*|\s+)"
-    r"~?\s*(-?\d+(?:\.\d+)?)\s*%"
+    r"(?:\s*(?:[:：=]|of|is|at|为)\s*|\s+)"
+    r"~?\s*(-?\d+(?:\.\d+)?)\s*[%％]"
     r"(?!\s*[–—-]\s*\d)",
     re.IGNORECASE,
 )
 
 _ROE_SUFFIX_RE = re.compile(
-    r"(?<![\d–—-])~?\s*(-?\d+(?:\.\d+)?)\s*%\s*(?:扣非\s*)?\bROE\b",
+    r"(?<![\d–—-])~?\s*(-?\d+(?:\.\d+)?)\s*[%％]\s*(?:扣非\s*)?\bROE\b",
     re.IGNORECASE,
 )
 
 _PS_PREFIX_RE = re.compile(
     r"(?<![ΔA-Za-z0-9_])\bP/S(?:\s+ratio)?"
-    r"(?:\s*(?:[:=]|of|is|at|为)\s*|\s+)"
-    r"~?\s*(-?\d+(?:\.\d+)?)\s*[x×]?(?![A-Za-z0-9_]|\.\d|\s*[–—-]\s*\d|\s*%)",
+    r"(?:\s*(?:[:：=]|of|is|at|为)\s*|\s+)"
+    r"~?\s*(-?\d+(?:\.\d+)?)\s*[x×]?(?![A-Za-z0-9_]|\.\d|\s*[–—-]\s*\d|\s*[%％])",
     re.IGNORECASE,
 )
 
@@ -543,6 +543,7 @@ def verify_markdown_claims(
     mismatches: list[ClaimMismatch] = []
 
     in_fence = False
+    active_tickers: list[str] = []
     idx = 0
     total = len(lines)
 
@@ -557,11 +558,18 @@ def verify_markdown_claims(
         raw_line = lines[idx]
         if _FENCE_RE.match(raw_line):
             in_fence = not in_fence
+            active_tickers = []
             idx += 1
             continue
         if in_fence or not raw_line.strip():
+            active_tickers = []
             idx += 1
             continue
+        stripped_line = raw_line.strip()
+        if re.match(r"^(?:#{1,6}\s+|[-*_]{3,}$)", stripped_line):
+            # Headings and thematic breaks reset prior paragraph context,
+            # though a heading itself can still carry inline ticker claims.
+            active_tickers = []
 
         # Detect Markdown pipe table header + separator row.
         if (
@@ -569,6 +577,7 @@ def verify_markdown_claims(
             and idx + 1 < total
             and _TABLE_SEP_RE.match(lines[idx + 1])
         ):
+            active_tickers = []
             headers = _split_table_cells(raw_line)
             col_roles = [_classify_table_header(h) for h in headers]
             idx += 2
@@ -670,11 +679,14 @@ def verify_markdown_claims(
                 idx += 1
             continue
 
-        # Prose / bullet line.
+        # Prose / bullet line — carry single-ticker subject across adjacent
+        # sentences within the same paragraph so follow-up metric sentences
+        # (e.g. "NVDA is expensive. ARF 88.5 and D1.") are verified too.
         line_no = idx + 1
-        if _find_tickers(_strip_md_inline(raw_line), ticker_re):
-            for clause in _split_prose_clauses(raw_line):
-                for tks, seg in _segment_clause_by_tickers(clause, ticker_re):
+        for clause in _split_prose_clauses(raw_line):
+            segments = _segment_clause_by_tickers(clause, ticker_re)
+            if segments:
+                for tks, seg in segments:
                     for metric, c_raw, c_val in _extract_inline_metrics(seg):
                         for tk in tks:
                             checked, mismatch = _evaluate_single_claim(
@@ -692,6 +704,28 @@ def verify_markdown_claims(
                             checked_claims.append(checked)
                             if mismatch is not None:
                                 mismatches.append(mismatch)
+                # Retain active ticker only when the clause ended on an
+                # unambiguous single ticker subject (or coordinated pair).
+                last_tks = segments[-1][0]
+                active_tickers = list(last_tks) if len(last_tks) == 1 else []
+            elif len(active_tickers) == 1:
+                tk = active_tickers[0]
+                for metric, c_raw, c_val in _extract_inline_metrics(_strip_md_inline(clause)):
+                    checked, mismatch = _evaluate_single_claim(
+                        line_number=line_no,
+                        ticker=tk,
+                        metric=metric,
+                        claimed_raw=c_raw,
+                        claimed_value=c_val,
+                        row=by_ticker[tk],
+                        context=raw_line,
+                        arf_tol=arf_tol,
+                        ratio_tol=ratio_tol,
+                        roe_pct_tol=roe_pct_tol,
+                    )
+                    checked_claims.append(checked)
+                    if mismatch is not None:
+                        mismatches.append(mismatch)
         idx += 1
 
     return VerificationReport(

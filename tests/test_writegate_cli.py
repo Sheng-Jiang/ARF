@@ -23,6 +23,7 @@ from arf.cio_book import (
 from arf.db import (
     init_db,
     query_diligence_assessments,
+    upsert_daily_prices,
     upsert_snapshot,
 )
 from arf.diligence import load_scorecards
@@ -708,4 +709,104 @@ book_views.render_operational_book("cn_hk_100k", date(2026, 12, 30))
     assert "Largest Sub-Factor Cluster" in metric_labels
     warnings_text = " ".join(w.value for w in at.warning)
     assert "optical_interconnect" in warnings_text
+
+
+def test_arf_book_plan_prefers_fresher_snapshot_over_stale_daily_price(tmp_path: Path):
+    """_lookup_verified_price must ignore daily_prices bars older than the snapshot date."""
+    db_path = _seed_writegate_db(tmp_path / "arf.db")
+    conn = init_db(db_path)
+    # Insert a stale 2026-12-20 daily bar (close=140) while snapshot is 2026-12-30 (price=150).
+    conn.execute("DELETE FROM daily_prices WHERE UPPER(ticker) = 'NVDA'")
+    upsert_daily_prices(
+        conn,
+        pd.DataFrame([
+            {
+                "ticker": "NVDA",
+                "date": date(2026, 12, 20),
+                "open": 140.0,
+                "high": 140.0,
+                "low": 140.0,
+                "close": 140.0,
+                "volume": 1000,
+            }
+        ]),
+    )
+    conn.execute(
+        "UPDATE snapshot_revisions SET price = 150.0 WHERE UPPER(ticker) = 'NVDA' AND as_of_date = '2026-12-30'"
+    )
+    conn.close()
+
+    book_copy = tmp_path / "cio_book.yaml"
+    shutil.copy2(DEFAULT_CIO_BOOK_PATH, book_copy)
+    plan_path = tmp_path / "stale_px.plan.json"
+
+    rc = book_cli.main([
+        "plan",
+        "--portfolio", "us_10k",
+        "--trade", "BUY:NVDA:1",
+        "--as-of", "2026-12-30",
+        "--book", str(book_copy),
+        "--db", str(db_path),
+        "--out", str(plan_path),
+    ])
+    assert rc == 0
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    assert plan["trades"][0]["price"] == pytest.approx(150.0)
+    assert plan["trades"][0]["price_source"] == "snapshots(2026-12-30)"
+
+
+def test_arf_book_apply_preserves_yaml_header_comments(tmp_path: Path):
+    """arf-book apply must preserve leading comment preamble in cio_book.yaml."""
+    db_path = _seed_writegate_db(tmp_path / "arf.db")
+    book_copy = tmp_path / "cio_book.yaml"
+    header = "# Custom Book Header\n# Keep this documentation intact\n\n"
+    book_copy.write_text(header + DEFAULT_CIO_BOOK_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+    plan_path = tmp_path / "header_keep.plan.json"
+
+    assert book_cli.main([
+        "plan",
+        "--portfolio", "us_10k",
+        "--trade", "BUY:NVDA:1@150.0",
+        "--as-of", "2026-12-30",
+        "--book", str(book_copy),
+        "--db", str(db_path),
+        "--out", str(plan_path),
+    ]) == 0
+    assert book_cli.main(["apply", str(plan_path), "--book", str(book_copy)]) == 0
+
+    updated_text = book_copy.read_text(encoding="utf-8")
+    assert updated_text.startswith("# Custom Book Header\n# Keep this documentation intact\n")
+
+
+def test_arf_diligence_apply_requires_digest_and_envelope(tmp_path: Path, capsys):
+    """Deleting assessment_sha256 or passing a bare assessment JSON must fail closed."""
+    db_path = _seed_writegate_db(tmp_path / "arf.db")
+    scores = {c.id: 7.0 for c in load_scorecards()["wrapper_red_flag_audit"].criteria}
+    dd_json = tmp_path / "valid.dd.json"
+    assert diligence_cli.main([
+        "plan",
+        "--scorecard", "wrapper_red_flag_audit",
+        "--target", "Digest Test Target",
+        "--ticker", "NVDA",
+        "--scores", json.dumps(scores),
+        "--as-of", "2026-12-30",
+        "--db", str(db_path),
+        "--out", str(dd_json),
+    ]) == 0
+
+    envelope = json.loads(dd_json.read_text(encoding="utf-8"))
+
+    # 1. Deleted assessment_sha256 key MUST be rejected
+    no_digest_path = tmp_path / "no_digest.dd.json"
+    no_digest = {k: v for k, v in envelope.items() if k != "assessment_sha256"}
+    no_digest_path.write_text(json.dumps(no_digest), encoding="utf-8")
+    assert diligence_cli.main(["apply", str(no_digest_path), "--db", str(db_path)]) == 1
+    assert "assessment_sha256" in capsys.readouterr().err
+
+    # 2. Bare unwrapped DiligenceAssessment JSON MUST be rejected
+    bare_path = tmp_path / "bare.dd.json"
+    bare_path.write_text(json.dumps(envelope["assessment"]), encoding="utf-8")
+    assert diligence_cli.main(["apply", str(bare_path), "--db", str(db_path)]) == 1
+    assert "envelope" in capsys.readouterr().err
+
 

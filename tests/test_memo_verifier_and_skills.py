@@ -378,3 +378,31 @@ def test_adr003_operations_reference_exists_and_covers_core_pillars() -> None:
         "verify_memo_numbers.py",
     ):
         assert keyword in text
+
+
+def test_verifier_catches_chinese_fullwidth_colon_and_percent() -> None:
+    draft = "NVDA ARF：88.5，D1，ROE：99.0％，P/S：88.0x。"
+    report = verify_markdown_claims(draft, _sample_snapshots())
+    assert report.passed is False
+    metrics = {m.metric for m in report.mismatches}
+    assert metrics == {"arf", "decile", "roe", "ps_ratio"}
+
+
+def test_verifier_carries_single_ticker_across_sentences_and_resets_on_blank_line() -> None:
+    draft = (
+        "NVDA is expensive. ARF 88.5 and D1.\n"
+        "\n"
+        "Unrelated paragraph mentions ARF 99.0 and D1 with no ticker.\n"
+    )
+    report = verify_markdown_claims(draft, _sample_snapshots())
+    assert report.passed is False
+    assert [(m.line_number, m.ticker, m.metric) for m in report.mismatches] == [
+        (1, "NVDA", "arf"),
+        (1, "NVDA", "decile"),
+    ]
+
+
+def test_flagship_publishing_skill_omits_invalid_replay_audit_detail_arg() -> None:
+    text = (SKILLS_DIR / "flagship-publishing" / "SKILL.md").read_text(encoding="utf-8")
+    assert 'get_replay_audit(detail=' not in text
+

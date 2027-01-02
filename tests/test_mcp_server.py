@@ -797,3 +797,132 @@ def test_mcp_cio_packet_with_empty_initialized_tables_and_cli_cio_book(server, m
     assert cli_resp["id"] == 99
     assert len(cli_resp["result"]["tools"]) == 10
 
+
+def test_mcp_hotspot_cohort_dynamic_portfolio_and_stale_daily_price(tmp_path):
+    """Verify cohort='hotspot', custom portfolio IDs, and stale daily_prices rejection."""
+    db_path = tmp_path / "hotspot_and_book.db"
+    as_of = date(2026, 12, 30)
+    conn = init_db(db_path)
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([
+            {
+                "ticker": "NVDA",
+                "name": "NVIDIA",
+                "as_of_date": as_of,
+                "leg": "US",
+                "cohort": "core",
+                "layer": "L2",
+                "price": 150.0,
+                "market_cap_usd": 3e12,
+                "arf": 60.0,
+                "e_score": 85.0,
+                "v_score": 40.0,
+                "decile": 5,
+                "froth_flag": False,
+                "solvency_stress_flag": False,
+                "roe": 0.90,
+                "ps_ratio": 20.0,
+                "free_cash_flow": 5e10,
+                "financial_fx_usd": 1.0,
+                "fx_rate_usd": 1.0,
+                "policy_premium": False,
+                "data_source": "test",
+                "currency": "USD",
+            },
+            {
+                "ticker": "APP",
+                "name": "AppLovin",
+                "as_of_date": as_of,
+                "leg": "US",
+                "cohort": "hotspot",
+                "layer": "L5",
+                "price": 320.0,
+                "market_cap_usd": 1e11,
+                "arf": 88.0,
+                "e_score": 82.0,
+                "v_score": 94.0,
+                "decile": 2,
+                "froth_flag": False,
+                "solvency_stress_flag": False,
+                "roe": 0.70,
+                "ps_ratio": 22.0,
+                "free_cash_flow": 2e9,
+                "financial_fx_usd": 1.0,
+                "fx_rate_usd": 1.0,
+                "policy_premium": False,
+                "data_source": "test",
+                "currency": "USD",
+            },
+        ]),
+        as_of,
+    )
+    # Stale 2026-12-20 daily bar (close=140) must NOT override 2026-12-30 snapshot price=150.
+    upsert_daily_prices(
+        conn,
+        pd.DataFrame([
+            {
+                "ticker": "NVDA",
+                "date": date(2026, 12, 20),
+                "open": 140.0,
+                "high": 140.0,
+                "low": 140.0,
+                "close": 140.0,
+                "volume": 1000,
+            }
+        ]),
+    )
+    conn.close()
+
+    custom_book = tmp_path / "custom_cio_book.yaml"
+    custom_book.write_text(
+        "schema_version: 1\n"
+        "portfolios:\n"
+        "  - id: eu_pilot\n"
+        "    name: EU Pilot\n"
+        "    leg: US\n"
+        "    currency: USD\n"
+        "    inception_date: '2026-12-01'\n"
+        "    initial_capital: 1000.0\n"
+        "    cash_reserve: 850.0\n"
+        "    realized_pnl: 0.0\n"
+        "    benchmark: SPY\n"
+        "    holdings:\n"
+        "      - ticker: NVDA\n"
+        "        leg: US\n"
+        "        shares: 1\n"
+        "        cost_basis: 150.0\n"
+        "        currency: USD\n"
+        "        cost_fx_rate: 1.0\n",
+        encoding="utf-8",
+    )
+
+    srv = ARFMcPServer(
+        db_path=db_path,
+        universe_path=REPO_ROOT / "config" / "universe.yaml",
+        value_chain_path=REPO_ROOT / "config" / "value_chain.yaml",
+        skills_dir=REPO_ROOT / "config" / "skills",
+        cio_book_path=custom_book,
+    )
+
+    # 1. cohort="hotspot" accepted and returns APP
+    hs_res = _call_tool(srv, "get_arf_snapshot", {"cohort": "hotspot"})
+    assert hs_res["isError"] is False
+    hs_data = json.loads(hs_res["content"][0]["text"])
+    assert hs_data["count"] == 1
+    assert hs_data["rows"][0]["ticker"] == "APP"
+
+    # 2. Custom portfolio_id accepted and uses snapshot price=150 (ignores stale 140 daily bar)
+    ok_book = _call_tool(srv, "get_operational_books", {"portfolio_id": "eu_pilot", "detail": "full"})
+    assert ok_book["isError"] is False
+    ok_data = json.loads(ok_book["content"][0]["text"])
+    assert ok_data["portfolio_count"] == 1
+    assert ok_data["portfolios"][0]["summary"]["nav"] == pytest.approx(1000.0)
+    assert ok_data["portfolios"][0]["positions"][0]["live_price"] == pytest.approx(150.0)
+
+    # 3. Unknown portfolio_id returns directive error listing valid IDs
+    bad_book = _call_tool(srv, "get_operational_books", {"portfolio_id": "does_not_exist"})
+    assert bad_book["isError"] is True
+    assert "eu_pilot" in bad_book["content"][0]["text"]
+
+

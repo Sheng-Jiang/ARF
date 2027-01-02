@@ -252,8 +252,24 @@ def cmd_apply(args: argparse.Namespace) -> int:
         print(f"error: {plan_path} must contain a JSON object.", file=sys.stderr)
         return 1
 
+    if "assessment" not in raw or not isinstance(raw.get("assessment"), dict):
+        print(
+            f"error: {plan_path} is not a staged diligence plan envelope "
+            "(missing 'assessment' object). Generate it with `arf-diligence plan`.",
+            file=sys.stderr,
+        )
+        return 1
+
     expected_digest = raw.get("assessment_sha256")
-    assessment_raw = raw.get("assessment", raw)
+    if not isinstance(expected_digest, str) or not expected_digest.strip():
+        print(
+            f"error: {plan_path} is missing required 'assessment_sha256' integrity digest. "
+            "Re-run `arf-diligence plan` to produce a verified WriteGate envelope.",
+            file=sys.stderr,
+        )
+        return 1
+
+    assessment_raw = raw["assessment"]
 
     try:
         assessment = DiligenceAssessment.model_validate(assessment_raw)
@@ -261,17 +277,16 @@ def cmd_apply(args: argparse.Namespace) -> int:
         print(f"error: DiligenceAssessment validation failed:\n{exc}", file=sys.stderr)
         return 1
 
-    if expected_digest is not None:
-        actual_digest = _canonical_assessment_sha256(assessment)
-        if str(expected_digest) != actual_digest:
-            print(
-                f"error: assessment_sha256 mismatch on {plan_path}!\n"
-                f"  expected: {expected_digest}\n"
-                f"  actual:   {actual_digest}\n"
-                "Staged payload was modified outside `arf-diligence plan`; re-run `arf-diligence plan`.",
-                file=sys.stderr,
-            )
-            return 1
+    actual_digest = _canonical_assessment_sha256(assessment)
+    if expected_digest.strip() != actual_digest:
+        print(
+            f"error: assessment_sha256 mismatch on {plan_path}!\n"
+            f"  expected: {expected_digest}\n"
+            f"  actual:   {actual_digest}\n"
+            "Staged payload was modified outside `arf-diligence plan`; re-run `arf-diligence plan`.",
+            file=sys.stderr,
+        )
+        return 1
 
     db_path: Path = args.db
     conn = init_db(db_path)

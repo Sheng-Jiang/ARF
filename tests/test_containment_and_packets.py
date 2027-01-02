@@ -641,3 +641,139 @@ def test_exception_packet_attention_required_on_watchlist_warning(tmp_path: Path
     assert "🟡 [REVIEW REQUIRED]" in md
     assert "`CRWV`" in md
 
+
+def test_query_quant_database_blocks_duckdb_query_and_introspection_bypass(tmp_path: Path):
+    """DuckDB query()/query_table()/duckdb_*/current_setting() must be blocked before execution."""
+    from arf.agent.tools import query_quant_database
+
+    db_path = tmp_path / "guard.db"
+    conn = init_db(db_path)
+    conn.close()
+
+    for bad_sql in [
+        "SELECT * FROM query('SELECT * FROM read_csv_auto(''/etc/hosts'')')",
+        "SELECT * FROM query_table('snapshots')",
+        "SELECT * FROM duckdb_settings()",
+        "SELECT current_setting('enable_external_access')",
+        "SELECT getenv('PATH')",
+    ]:
+        with pytest.raises(ValueError, match="Disallowed"):
+            query_quant_database(bad_sql, db_path=db_path)
+
+
+def test_query_quant_database_shared_rw_fallback_keeps_external_access_enabled(tmp_path: Path):
+    """Fallback onto a shared same-process RW conn must NOT set instance-global enable_external_access=false."""
+    from arf.agent.tools import query_quant_database
+
+    db_path = tmp_path / "shared_rw.db"
+    other_db_path = tmp_path / "other.db"
+    other_conn = duckdb.connect(str(other_db_path))
+    other_conn.execute("CREATE TABLE ext_t AS SELECT 42 AS v")
+    other_conn.close()
+
+    rw_conn = init_db(db_path)
+    try:
+        rows = query_quant_database("SELECT ticker FROM snapshots LIMIT 1", db_path=db_path)
+        assert isinstance(rows, list)
+        # Verify ATTACH still works on the shared RW connection afterward.
+        rw_conn.execute(f"ATTACH '{other_db_path}' AS ext_check (READ_ONLY)")
+        assert rw_conn.execute("SELECT v FROM ext_check.ext_t").fetchone()[0] == 42
+        rw_conn.execute("DETACH ext_check")
+    finally:
+        rw_conn.close()
+
+
+def test_connect_db_auto_migrates_standalone_legacy_schema(tmp_path: Path):
+    """Standalone legacy DB missing required snapshot columns auto-migrates instead of raising lock error."""
+    from arf.agent.tools import _connect_db, query_quant_database
+
+    db_path = tmp_path / "legacy_schema.db"
+    conn = duckdb.connect(str(db_path))
+    conn.execute("CREATE TABLE snapshots (ticker VARCHAR, as_of_date DATE, leg VARCHAR, arf DOUBLE)")
+    conn.execute("INSERT INTO snapshots VALUES ('NVDA', DATE '2026-12-01', 'US', 60.0)")
+    conn.close()
+
+    migrated = _connect_db(db_path)
+    try:
+        cols = {row[0] for row in migrated.execute("DESCRIBE snapshots").fetchall()}
+        assert "solvency_stress_flag" in cols
+        assert "cohort" in cols
+    finally:
+        migrated.close()
+
+    rows = query_quant_database("SELECT ticker FROM snapshots LIMIT 1", db_path=db_path)
+    assert isinstance(rows, list)
+
+
+def test_exception_packet_ignores_stale_daily_price_older_than_snapshot(tmp_path: Path):
+    """Stale daily_prices bar older than snapshots.as_of_date must not override snapshot price."""
+    db_path = tmp_path / "packets_stale_px.db"
+    book_path = tmp_path / "cio_book.yaml"
+    book_path.write_text(
+        "schema_version: 1\n"
+        "portfolios:\n"
+        "  - id: us_test\n"
+        "    name: US Test\n"
+        "    leg: US\n"
+        "    currency: USD\n"
+        "    inception_date: '2026-12-01'\n"
+        "    initial_capital: 1000.0\n"
+        "    cash_reserve: 850.0\n"
+        "    realized_pnl: 0.0\n"
+        "    benchmark: SPY\n"
+        "    holdings:\n"
+        "      - ticker: NVDA\n"
+        "        leg: US\n"
+        "        shares: 1\n"
+        "        cost_basis: 150.0\n"
+        "        currency: USD\n"
+        "        cost_fx_rate: 1.0\n",
+        encoding="utf-8",
+    )
+    snap_date = date(2026, 12, 30)
+    conn = init_db(db_path)
+    upsert_snapshot(
+        conn,
+        pd.DataFrame([
+            {
+                "ticker": "NVDA",
+                "as_of_date": snap_date,
+                "leg": "US",
+                "cohort": "core",
+                "layer": "L2",
+                "name": "NVIDIA",
+                "price": 150.0,
+                "market_cap_usd": 3e12,
+                "roe": 1.1,
+                "ps_ratio": 20.0,
+                "arf": 60.0,
+                "decile": 5,
+                "froth_flag": False,
+                "solvency_stress_flag": False,
+                "currency": "USD",
+                "fx_rate_usd": 1.0,
+            }
+        ]),
+        snap_date,
+    )
+    upsert_daily_prices(
+        conn,
+        pd.DataFrame([
+            {
+                "ticker": "NVDA",
+                "date": date(2026, 12, 20),
+                "open": 140.0,
+                "high": 140.0,
+                "low": 140.0,
+                "close": 140.0,
+                "volume": 1000,
+            }
+        ]),
+    )
+    packet, _ = build_exception_packet(conn, as_of=snap_date, book_path=book_path, lang="en")
+    conn.close()
+
+    us_book = next(p for p in packet["portfolios"] if p["id"] == "us_test")
+    assert us_book["nav"] == pytest.approx(1000.0)
+
+

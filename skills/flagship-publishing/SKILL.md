@@ -18,7 +18,7 @@ python -m arf.memo --db data/arf.db --output reports/memo --lang zh
 python -m arf.alerts --db data/arf.db --lang en --output reports/memo/weekly_delta.md
 ```
 
-*(Console aliases: `arf-memo`, `arf-alerts`; or query read-only `arf-mcp` `get_memo_pack_summary(detail="summary")`, `simulate_causal_shock`, and `get_replay_audit(detail="summary")`.)*
+*(Console aliases: `arf-memo`, `arf-alerts`; or query read-only `arf-mcp` `get_memo_pack_summary(detail="summary")`, `simulate_causal_shock`, and `get_replay_audit`.)*
 
 Treat `reports/memo/arf_memo_<date>.json`, CSV tables (3-pole medians, `Froth` × `S-Flag` matrix, theme cohorts, USD-normalized 5-layer S-curves), and `weekly_delta.md` as the **sole numeric source of truth**.
 

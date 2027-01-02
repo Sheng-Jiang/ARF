@@ -16,7 +16,7 @@ Inspired by the distribution lesson from **IDC Quanta** (see [ARF 2.0 Product Vi
     "openWorldHint": false
   }
   ```
-- **AX-5 Law #2 — Flat, Strict Schemas (`<= 8` parameters):** every tool input uses flat scalar/enum fields with Pydantic v2 `ConfigDict(extra="forbid")` and closed `Literal[...]` enums (`leg`, `cohort`, `portfolio_id`, `verdict`, `direction`, `detail`, `ValueChainNode`).
+- **AX-5 Law #2 — Flat, Strict Schemas (`<= 8` parameters):** every tool input uses flat scalar/enum fields with Pydantic v2 `ConfigDict(extra="forbid")` and closed `Literal[...]` enums (`leg`, `cohort`, `verdict`, `direction`, `detail`, `ValueChainNode`); `portfolio_id` is validated dynamically against `config/cio_book.yaml`.
 - **AX-5 Law #3 — Physical AX/UX Separation:** agent calls receive structured RFC 8259 JSON payloads without presentation bloat (`get_cio_decision_packet` omits `markdown_brief` by default in `detail="summary"`).
 - **AX-5 Law #4 — Directive Error & Empty-Result Hints:** schema violations return offending field diagnostics alongside valid parameter names and allowed enum choices; empty queries (`count == 0`) include recovery `"hint"` metadata (latest available `as_of_date`, valid universe theme slugs, or valid diligence scorecard IDs).
 - **AX-5 Law #5 — Response Budget Control (`detail` Tiers):** high-volume tools support `detail: "summary" | "full"` to cut context-window token usage by ~55–75%.

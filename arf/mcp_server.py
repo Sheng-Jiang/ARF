@@ -87,8 +87,7 @@ JSONRPC_INVALID_PARAMS = -32602
 JSONRPC_INTERNAL_ERROR = -32603
 
 DetailTier = Literal["summary", "full"]
-CohortFilter = Literal["core", "newcomer", "watch"]
-PortfolioId = Literal["cn_hk_100k", "us_10k"]
+CohortFilter = Literal["core", "newcomer", "hotspot", "watch"]
 
 ValueChainNode = Literal[
     "US:L1", "US:L2", "US:L3", "US:L4", "US:L5",
@@ -279,7 +278,7 @@ class GetWeeklyDeltaArgs(BaseModel):
 class GetOperationalBooksArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    portfolio_id: PortfolioId | None = None
+    portfolio_id: str | None = None
     as_of_date: date | None = None
     detail: DetailTier = "summary"
 
@@ -467,8 +466,14 @@ def _query_latest_daily_closes(
     conn: duckdb.DuckDBPyConnection,
     tickers: list[str],
     as_of: date,
+    *,
+    snap_df: pd.DataFrame | None = None,
 ) -> dict[str, tuple[date, float]]:
-    """Read latest closes <= as_of from daily_prices if present (strictly read-only)."""
+    """Read latest closes <= as_of from daily_prices if present (strictly read-only).
+
+    Skips any daily bar strictly older than the ticker's snapshot ``as_of_date``
+    in ``snap_df`` so stale bars never override fresher snapshot prices.
+    """
     if not tickers or not _table_exists(conn, "daily_prices"):
         return {}
     avail = _available_columns(conn, "daily_prices")
@@ -477,6 +482,16 @@ def _query_latest_daily_closes(
     norm_tickers = sorted({t.strip().upper() for t in tickers if t.strip()})
     if not norm_tickers:
         return {}
+
+    snap_dates: dict[str, date] = {}
+    if snap_df is not None and not snap_df.empty and {"ticker", "as_of_date"}.issubset(snap_df.columns):
+        for _, s_row in snap_df.iterrows():
+            tk_raw = s_row.get("ticker")
+            dt_raw = s_row.get("as_of_date")
+            if pd.notna(tk_raw) and pd.notna(dt_raw):
+                sd = dt_raw.date() if isinstance(dt_raw, pd.Timestamp) else dt_raw
+                if isinstance(sd, date):
+                    snap_dates[str(tk_raw).strip().upper()] = sd
 
     placeholders = ", ".join("?" for _ in norm_tickers)
     rows = conn.execute(
@@ -506,8 +521,12 @@ def _query_latest_daily_closes(
 
     out: dict[str, tuple[date, float]] = {}
     for tk, bar_date, close_px in rows:
+        tk_key = str(tk).strip().upper()
         d_val = bar_date.date() if isinstance(bar_date, pd.Timestamp) else bar_date
-        out[str(tk)] = (d_val, float(close_px))
+        snap_d = snap_dates.get(tk_key)
+        if snap_d is not None and d_val < snap_d:
+            continue
+        out[tk_key] = (d_val, float(close_px))
     return out
 
 
@@ -1227,6 +1246,12 @@ class ARFMcPServer:
             p for p in book.portfolios
             if args.portfolio_id is None or p.id == args.portfolio_id
         ]
+        if args.portfolio_id is not None and not matching:
+            available_ids = [p.id for p in book.portfolios]
+            raise ValueError(
+                f"Unknown portfolio_id {args.portfolio_id!r}. "
+                f"Available portfolios in {self.cio_book_path}: {available_ids}."
+            )
         all_book_tickers: list[str] = []
         for p in matching:
             all_book_tickers.extend(h.ticker for h in p.holdings if h.ticker.strip())
@@ -1239,7 +1264,9 @@ class ARFMcPServer:
                 "SELECT * FROM snapshots WHERE as_of_date = ? ORDER BY ticker ASC",
                 [resolved],
             ).fetchdf()
-            latest_prices = _query_latest_daily_closes(conn, all_book_tickers, resolved)
+            latest_prices = _query_latest_daily_closes(
+                conn, all_book_tickers, resolved, snap_df=snap_df
+            )
         finally:
             conn.close()
 

@@ -78,6 +78,20 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _extract_yaml_preamble(text: str) -> str:
+    """Return leading comment/blank header lines before the first YAML key."""
+    preamble: list[str] = []
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            preamble.append(line)
+        else:
+            break
+    if not any(line.lstrip().startswith("#") for line in preamble):
+        return ""
+    return "".join(preamble)
+
+
 def _resolve_book_arg(book_arg: Path | None) -> Path:
     if book_arg is not None:
         return book_arg
@@ -287,13 +301,35 @@ def _load_latest_prices_as_of(
     return out
 
 
+def _coerce_date(value: object) -> date | None:
+    if value is None or pd.isna(value):
+        return None
+    if isinstance(value, pd.Timestamp):
+        return value.date()
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
 def _lookup_verified_price(
     conn: duckdb.DuckDBPyConnection | None,
     ticker: str,
     as_of: date,
 ) -> tuple[float, str]:
-    """Look up latest verified close <= as_of in `daily_prices`, then `snapshots.price`."""
+    """Look up latest verified close <= as_of in `daily_prices` or `snapshots.price`.
+
+    Prefers `daily_prices` only when its bar date is at least as fresh as the
+    latest `snapshots` row `<= as_of` (matching `_load_latest_prices_as_of`).
+    """
     if conn is not None:
+        daily_hit: tuple[float, date] | None = None
+        snap_hit: tuple[float, date] | None = None
+
         try:
             row = conn.execute(
                 """
@@ -304,7 +340,9 @@ def _lookup_verified_price(
                 [ticker, as_of],
             ).fetchone()
             if row and row[0] is not None and float(row[0]) > 0:
-                return float(row[0]), f"daily_prices({row[1]})"
+                daily_dt = _coerce_date(row[1])
+                if daily_dt is not None:
+                    daily_hit = (float(row[0]), daily_dt)
         except duckdb.Error:
             pass
 
@@ -318,9 +356,16 @@ def _lookup_verified_price(
                 [ticker, as_of],
             ).fetchone()
             if row and row[0] is not None and float(row[0]) > 0:
-                return float(row[0]), f"snapshots({row[1]})"
+                snap_dt = _coerce_date(row[1])
+                if snap_dt is not None:
+                    snap_hit = (float(row[0]), snap_dt)
         except duckdb.Error:
             pass
+
+        if daily_hit is not None and (snap_hit is None or daily_hit[1] >= snap_hit[1]):
+            return daily_hit[0], f"daily_prices({daily_hit[1].isoformat()})"
+        if snap_hit is not None:
+            return snap_hit[0], f"snapshots({snap_hit[1].isoformat()})"
 
     raise ValueError(
         f"No verified close price <= {as_of.isoformat()} found for {ticker} in daily_prices or snapshots. "
@@ -1198,12 +1243,13 @@ def cmd_apply(args: argparse.Namespace) -> int:
         validated = CIOBook.model_validate(validated.model_dump(mode="json", exclude_none=True))
         print(f"Recorded IC veto override on {portfolio_id}: {override_reason}")
 
+    existing_preamble = _extract_yaml_preamble(book_path.read_text(encoding="utf-8"))
     yaml_text = yaml.safe_dump(
         validated.model_dump(mode="json", exclude_none=True),
         allow_unicode=True,
         sort_keys=False,
     )
-    _atomic_write_text(book_path, yaml_text)
+    _atomic_write_text(book_path, existing_preamble + yaml_text)
     reset_cio_book_cache()
 
     reloaded = load_cio_book(book_path)

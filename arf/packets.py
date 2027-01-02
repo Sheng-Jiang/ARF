@@ -101,10 +101,19 @@ def _load_latest_prices_readonly(
     conn: Any,
     tickers: list[str],
     as_of: date,
+    *,
+    snap_df: pd.DataFrame | None = None,
 ) -> dict[str, tuple[date, float]]:
     clean = sorted({t.strip().upper() for t in tickers if t and t.strip()})
     if not clean:
         return {}
+    snap_dates: dict[str, date] = {}
+    if snap_df is not None and not snap_df.empty and {"ticker", "as_of_date"}.issubset(snap_df.columns):
+        for _, s_row in snap_df.iterrows():
+            tk_raw = s_row.get("ticker")
+            dt_raw = _to_date(s_row.get("as_of_date"))
+            if pd.notna(tk_raw) and dt_raw is not None:
+                snap_dates[str(tk_raw).strip().upper()] = dt_raw
     placeholders = ", ".join("?" for _ in clean)
     try:
         rows = conn.execute(
@@ -128,8 +137,12 @@ def _load_latest_prices_readonly(
         if key in out:
             continue
         dt = _to_date(raw_dt)
-        if dt is not None:
-            out[key] = (dt, float(raw_close))
+        if dt is None:
+            continue
+        snap_d = snap_dates.get(key)
+        if snap_d is not None and dt < snap_d:
+            continue
+        out[key] = (dt, float(raw_close))
     return out
 
 
@@ -398,7 +411,9 @@ def build_exception_packet(
 
     snap_df = _load_latest_snapshot_readonly(conn, as_of)
     all_book_tickers = sorted(held_set | {w.strip().upper() for w in watch_tickers})
-    latest_prices = _load_latest_prices_readonly(conn, all_book_tickers, as_of)
+    latest_prices = _load_latest_prices_readonly(
+        conn, all_book_tickers, as_of, snap_df=snap_df
+    )
     observed_fx = _load_latest_mtm_fx_readonly(conn, as_of)
 
     portfolios_out: list[dict[str, Any]] = []
