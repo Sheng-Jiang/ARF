@@ -233,10 +233,8 @@ def _maybe_generate_gemini_summaries(
         return
 
     try:
-        # webapp is included in the same package install for the cloud job.
-        # If the import fails (e.g. running in a slim env), skip gracefully.
+        from arf import gemini
         from arf.db import upsert_gemini_summaries
-        from webapp import gemini
     except ImportError as exc:
         log.warning("Gemini imports unavailable, skipping summarisation: %s", exc)
         console.print(f"[dim]Gemini imports unavailable, skipping summarisation: {exc}[/dim]")
@@ -294,11 +292,11 @@ def _maybe_generate_research_synthesis(
     try:
         import json
 
+        from arf import gemini
         from arf.db import (
             query_research_reports,
             upsert_research_synthesis,
         )
-        from webapp import gemini
     except ImportError as exc:
         log.warning("Research synthesis imports unavailable, skipping: %s", exc)
         console.print(f"[dim]Research synthesis imports unavailable, skipping: {exc}[/dim]")
@@ -904,8 +902,48 @@ def run_pipeline(
             storage.upload_artifact(packet_path, "reports/latest_cio_packet.md")
         console.print("Synced artifacts to GCS")
 
+    _maybe_emit_exception_packet(
+        db_path=db_path,
+        as_of=as_of,
+        data_dir=data_dir,
+        book_path=None,
+        lang=lang,
+    )
     _print_health_summary(df, as_of)
     return df
+
+
+def _maybe_emit_exception_packet(
+    db_path: Path,
+    as_of: date,
+    data_dir: Path,
+    book_path: Path | None = None,
+    lang: str = "en",
+) -> None:
+    """Emit deterministic AX/UX exception packet without ever failing the pipeline."""
+    import duckdb
+
+    from arf.packets import emit_exception_packet
+
+    pkt_conn = None
+    try:
+        pkt_conn = duckdb.connect(str(db_path), read_only=True)
+        out = emit_exception_packet(
+            pkt_conn,
+            as_of=as_of,
+            data_dir=data_dir,
+            book_path=book_path,
+            upload_gcs=storage.is_gcs_mode(),
+            lang=lang,
+        )
+        console.print(
+            f"Exception packet emitted: {out['latest_json']} (status={out['status']})"
+        )
+    except Exception:
+        log.exception("Exception packet emission failed — continuing")
+    finally:
+        if pkt_conn is not None:
+            pkt_conn.close()
 
 
 def _print_health_summary(df: pd.DataFrame, as_of: date) -> None:
@@ -1178,6 +1216,14 @@ def run_daily_mtm(
                 leg_label,
             )
             raise
+
+    _maybe_emit_exception_packet(
+        db_path=db_path,
+        as_of=as_of,
+        data_dir=data_dir,
+        book_path=resolved_book_path,
+        lang=(os.getenv("ARF_LANG") or "en").lower(),
+    )
     return results
 
 

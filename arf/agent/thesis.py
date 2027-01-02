@@ -204,9 +204,13 @@ def compile_investment_decision_record(
     as_of: date,
     api_key: str | None = None,
     db_path: Path = Path("data/arf.db"),
-    persist: bool = True,
+    persist: bool = False,
 ) -> tuple[OpportunityCard, InvestmentDecisionRecord]:
-    """Compile an institutional Opportunity Card and a 5-step Investment Decision Record (IDR)."""
+    """Compile an institutional Opportunity Card and a 5-step Investment Decision Record (IDR).
+
+    Defaults to ``persist=False`` so open-web GoogleSearch sessions never mutate
+    the DuckDB judgment record unless an explicit operator workflow opts in.
+    """
     key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     if not key or key.startswith("PLACEHOLDER"):
         raise RuntimeError("GEMINI_API_KEY is not set or valid.")
@@ -433,7 +437,7 @@ def generate_opportunity_card(
     as_of: date,
     api_key: str | None = None,
     db_path: Path = Path("data/arf.db"),
-    persist: bool = True,
+    persist: bool = False,
 ) -> OpportunityCard:
     """Generate an institutional Opportunity Card for a stock using Gemini Flash."""
     card, _ = compile_investment_decision_record(
